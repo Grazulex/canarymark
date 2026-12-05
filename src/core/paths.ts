@@ -11,3 +11,7 @@ export function configDir(): string {
 export function credentialsPath(): string {
 	return join(configDir(), 'credentials');
 }
+
+export function statePath(): string {
+	return join(configDir(), 'state.json');
+}
