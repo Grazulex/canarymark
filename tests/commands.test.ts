@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { ApiClient, Status } from '../src/core/api-client.js';
 import { removeBlock } from '../src/core/env-file.js';
 import { TokenExistsError, snippets } from '../src/core/snippets.js';
-import { getInstall, saveInstall } from '../src/core/state.js';
+import { type InstallState, getInstall, saveInstall } from '../src/core/state.js';
 import { buildStatus } from '../src/core/status.js';
 import {
 	BlockNotFoundError,
@@ -337,6 +337,14 @@ describe('uninstall by app name (no local state)', () => {
 		expect(calls).toEqual(['ensureApp shop', 'status 9 production']);
 	});
 
+	test('a declared environment without listed lures is still revocable', async () => {
+		// e.g. a partial revoke left the batch confirmed: init would still get 409 there.
+		const { api, calls } = remoteApi({ ...REMOTE, presence: 'declared', lures: [] });
+		const found = await findRemoteInstall({ app: 'shop', environment: 'local' }, { api });
+		expect(found).toEqual({ appId: 9, lures: 0 });
+		expect(calls).toEqual(['ensureApp shop', 'status 9 local']);
+	});
+
 	test('refuses an empty app name before any call', async () => {
 		const { api, calls } = remoteApi(REMOTE);
 		await expect(findRemoteInstall({ app: '  ', environment: 'local' }, { api })).rejects.toThrow(
@@ -482,6 +490,19 @@ describe('snippets', () => {
 		await expect(
 			snippets({ environment: 'local', printOnly: true }, { api, cwd: dir, ...SNIP })
 		).rejects.toThrow(/without --print-only/);
+		expect(calls).toHaveLength(0);
+	});
+
+	test('snippets --print-only on a token from an older version says what is missing', async () => {
+		seed(true);
+		saveInstall(dir, {
+			...(getInstall(dir, 'local') as InstallState),
+			tokenVariable: 'SYNC_TOKEN',
+		});
+		const { api, calls } = tokenApi();
+		await expect(
+			snippets({ environment: 'local', printOnly: true }, { api, cwd: dir, ...SNIP })
+		).rejects.toThrow(/hits URL .* not recorded/);
 		expect(calls).toHaveLength(0);
 	});
 

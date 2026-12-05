@@ -86,9 +86,14 @@ export async function snippets(opts: SnippetsOptions, deps: SnippetsDeps): Promi
 	const hasToken = state.tokenVariable !== undefined || state.tokenIssuedAt !== undefined;
 
 	if (opts.printOnly) {
-		if (state.tokenVariable === undefined || state.hitsUrl === undefined) {
+		if (state.tokenVariable === undefined) {
 			throw new CliError(
 				`No app token was issued for ${opts.environment} yet. Run \`canarymark snippets\` without --print-only first.`
+			);
+		}
+		if (state.hitsUrl === undefined) {
+			throw new CliError(
+				`The hits URL of the current token (${state.tokenVariable}) is not recorded: it was issued by an older version. Only \`canarymark snippets\` without --print-only can print the snippets, and it replaces the token.`
 			);
 		}
 		const variable = state.tokenVariable;

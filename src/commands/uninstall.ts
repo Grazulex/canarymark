@@ -39,7 +39,7 @@ export async function uninstall(flags: UninstallFlags): Promise<void> {
 			// No local state (lost, corrupt and deleted, or the project moved): revoke by app name.
 			const found = await findRemoteInstall({ app: flags.app, environment }, { api });
 			await confirmOrCancel(
-				`No local install here, but the app "${flags.app.trim()}" has ${found.lures} active decoy(s) in ${environment}. Revoke them? No file will be touched.`
+				`No local install here, but the app "${flags.app.trim()}" has decoys in ${environment} (${found.lures} active). Revoke them all? No file will be touched.`
 			);
 			await revokeRemote({ appId: found.appId, environment }, { api });
 			console.error(chalk.green('Decoys revoked.'));

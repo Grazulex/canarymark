@@ -149,7 +149,9 @@ export async function findRemoteInstall(
 	}
 	const found = await deps.api.ensureApp(app);
 	const remote = await deps.api.status(found.id, opts.environment);
-	if (remote.lures.length === 0) {
+	// A declared or verified environment may list no lure (a partial revoke keeps its batch
+	// confirmed, and init then gets 409): only a fully absent one has nothing to revoke.
+	if (remote.presence === 'absent' && remote.lures.length === 0) {
 		throw new CliError(
 			`No active decoys for the app "${app}" in ${opts.environment} on CanaryMark. Nothing to revoke.`
 		);
