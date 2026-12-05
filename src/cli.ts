@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
+import { init } from './commands/init.js';
 import { login } from './commands/login.js';
 import { logout } from './commands/logout.js';
 import { CliError } from './utils/errors.js';
@@ -17,6 +18,16 @@ program
 	.action(login);
 
 program.command('logout').description('Delete the stored API token').action(logout);
+
+program
+	.command('init')
+	.description('Generate decoy variables for the project in the current folder')
+	.option('--env <environment>', 'local, ci, staging or production')
+	.option('--app <name>', 'app name')
+	.option('--types <types>', 'comma-separated lure types: dns, http_key')
+	.option('--print', 'print the block instead of writing .env')
+	.option('--format <format>', 'printed format: dotenv, json or yaml', 'dotenv')
+	.action(init);
 
 try {
 	await program.parseAsync();
