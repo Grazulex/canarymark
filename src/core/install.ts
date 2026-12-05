@@ -11,7 +11,7 @@ import type {
 } from './api-client.js';
 import { appendBlock, appendEmptyKeys, definedNames, pickName, writeAtomic } from './env-file.js';
 import { isTrackedByGit } from './git.js';
-import { type InstallState, getInstall, saveInstall } from './state.js';
+import { type InstallState, fingerprint, getInstall, saveInstall } from './state.js';
 
 export const LURE_TYPES: readonly LureType[] = ['dns', 'http_key'];
 export const ENVIRONMENTS: readonly EnvironmentType[] = ['local', 'ci', 'staging', 'production'];
@@ -250,6 +250,7 @@ export async function install(opts: InstallOptions, deps: InstallDeps): Promise<
 			id: lure.id,
 			type: lure.type,
 			variables: { ...names[lure.id] },
+			fingerprints: Object.fromEntries(lure.variables.map((v) => [v.role, fingerprint(v.value)])),
 		})),
 	};
 	saveInstall(project, state);

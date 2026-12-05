@@ -19,7 +19,7 @@ import type { LureBatch, VariableNames } from '../src/core/api-client.js';
 import { definedNames, readLureValues } from '../src/core/env-file.js';
 import { isTrackedByGit } from '../src/core/git.js';
 import { type InstallDeps, type InstallOptions, install } from '../src/core/install.js';
-import { getInstall, saveInstall } from '../src/core/state.js';
+import { fingerprint, getInstall, saveInstall } from '../src/core/state.js';
 import { CliError } from '../src/utils/errors.js';
 
 const OPTS: InstallOptions = {
@@ -206,11 +206,25 @@ describe('install', () => {
 			header: HEADER,
 			footer: FOOTER,
 			lures: [
-				{ id: 'l1', type: 'dns', variables: { url: 'ARCHIVE_URL' } },
-				{ id: 'l2', type: 'http_key', variables: { url: 'LEDGER_URL', key: 'LEDGER_KEY' } },
+				{
+					id: 'l1',
+					type: 'dns',
+					variables: { url: 'ARCHIVE_URL' },
+					fingerprints: { url: fingerprint('https://t-l1.example.test') },
+				},
+				{
+					id: 'l2',
+					type: 'http_key',
+					variables: { url: 'LEDGER_URL', key: 'LEDGER_KEY' },
+					fingerprints: {
+						url: fingerprint('https://ledger.example.test'),
+						key: fingerprint('lk_123'),
+					},
+				},
 			],
 		});
 		expect(JSON.stringify(state)).not.toContain('lk_123');
+		expect(JSON.stringify(state)).not.toContain('t-l1.example.test');
 	});
 
 	test('local without .env.example only writes .env', async () => {

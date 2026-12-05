@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { saveInstall } from '../src/core/state.js';
+import { fingerprint, saveInstall } from '../src/core/state.js';
 import {
 	type TestRunnerDeps,
 	expectedSensors,
@@ -13,7 +13,10 @@ import {
 import { CliError } from '../src/utils/errors.js';
 
 const URL_DNS = 'https://s3-eu-a7f3c2e2b2d4qk6m.t.d.net';
-const URL_HTTP = 'https://ledger.example.test/v1';
+const DNS_ID = 'a7f3c2e2b2d4qk6m';
+const HTTP_ID = 'k9x2m4p7q1w3e5r8';
+const URL_HTTP = `https://svc-${HTTP_ID}.example.test/v1`;
+const KEY_HTTP = 'lk_fictive';
 
 let dir: string;
 let previousConfig: string | undefined;
@@ -31,8 +34,18 @@ beforeEach(() => {
 		header: '# h',
 		footer: '# f',
 		lures: [
-			{ id: 'l1', type: 'dns', variables: { url: 'ARCHIVE_URL' } },
-			{ id: 'l2', type: 'http_key', variables: { url: 'LEDGER_URL', key: 'LEDGER_KEY' } },
+			{
+				id: DNS_ID,
+				type: 'dns',
+				variables: { url: 'ARCHIVE_URL' },
+				fingerprints: { url: fingerprint(URL_DNS) },
+			},
+			{
+				id: HTTP_ID,
+				type: 'http_key',
+				variables: { url: 'LEDGER_URL', key: 'LEDGER_KEY' },
+				fingerprints: { url: fingerprint(URL_HTTP), key: fingerprint(KEY_HTTP) },
+			},
 		],
 	});
 });
@@ -52,7 +65,7 @@ const envContent = [
 	'DB_PASSWORD=hunter2-secret',
 	`ARCHIVE_URL=${URL_DNS}`,
 	`LEDGER_URL=${URL_HTTP}`,
-	'LEDGER_KEY=lk_fictive',
+	`LEDGER_KEY=${KEY_HTTP}`,
 	'',
 ].join('\n');
 
@@ -190,6 +203,75 @@ describe('runTest', () => {
 		});
 		const report = await runTest({ wait: true }, deps);
 		expect(report.warnings.length).toBe(1);
+	});
+
+	test('refuses values that are not the installed decoys, before any call', async () => {
+		const { deps, calls } = setup();
+		const prod = join(dir, 'prod.env');
+		writeFileSync(
+			prod,
+			'ARCHIVE_URL=https://real-host.example.org\nLEDGER_URL=https://billing.example.org\nLEDGER_KEY=REAL_SECRET_xyz\n'
+		);
+		await expect(runTest({ wait: true, envFile: prod }, deps)).rejects.toBeInstanceOf(CliError);
+		expect(deps.api.createTest).not.toHaveBeenCalled();
+		expect(calls).toEqual([]);
+	});
+
+	test('skips only the lure whose value differs, warns by name, and fails that sensor', async () => {
+		const { deps, calls } = setup();
+		const mixed = join(dir, 'mixed.env');
+		writeFileSync(
+			mixed,
+			`ARCHIVE_URL=${URL_DNS}\nLEDGER_URL=${URL_HTTP}\nLEDGER_KEY=REAL_SECRET_xyz\n`
+		);
+		const report = await runTest({ wait: false, envFile: mixed }, deps);
+		expect(calls.filter((c) => c.startsWith('http:'))).toEqual([]);
+		expect(calls.some((c) => c.startsWith('dns:'))).toBe(true);
+		expect(JSON.stringify(calls)).not.toContain('REAL_SECRET');
+		expect(report.ok).toBe(false);
+		expect(report.sensors.http).toBeNull();
+		expect(report.warnings.join('\n')).toContain('LEDGER_KEY');
+		expect(report.warnings.join('\n')).not.toContain('REAL_SECRET');
+	});
+
+	test('refuses a url whose first label does not end with the lure id', async () => {
+		const { deps, calls } = setup();
+		const swapped = 'https://someone-else.example.org/v1';
+		saveInstall(join(dir, 'project'), {
+			appId: 7,
+			appName: 'shop',
+			environment: 'local',
+			written: true,
+			header: '# h',
+			footer: '# f',
+			lures: [
+				{
+					id: HTTP_ID,
+					type: 'http_key',
+					variables: { url: 'LEDGER_URL', key: 'LEDGER_KEY' },
+					fingerprints: { url: fingerprint(swapped), key: fingerprint(KEY_HTTP) },
+				},
+			],
+		});
+		writeFileSync(join(dir, 'project', '.env'), `LEDGER_URL=${swapped}\nLEDGER_KEY=${KEY_HTTP}\n`);
+		await expect(runTest({ wait: false }, deps)).rejects.toBeInstanceOf(CliError);
+		expect(calls).toEqual([]);
+		expect(deps.api.createTest).not.toHaveBeenCalled();
+	});
+
+	test('an install without fingerprints asks to reinstall', async () => {
+		const { deps } = setup();
+		saveInstall(join(dir, 'project'), {
+			appId: 7,
+			appName: 'shop',
+			environment: 'local',
+			written: true,
+			header: '# h',
+			footer: '# f',
+			lures: [{ id: DNS_ID, type: 'dns', variables: { url: 'ARCHIVE_URL' } }],
+		});
+		await expect(runTest({ wait: false }, deps)).rejects.toThrow(/reinstall|uninstall/);
+		expect(deps.resolveDns).not.toHaveBeenCalled();
 	});
 
 	test('fails before any API call without install or lure values', async () => {

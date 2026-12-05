@@ -6,7 +6,7 @@ import { detectProfile } from '../profiles/index.js';
 import { CliError } from '../utils/errors.js';
 import type { ApiClient, EnvironmentType } from './api-client.js';
 import { readLureValues } from './env-file.js';
-import { type LureKind, getInstall } from './state.js';
+import { type LureKind, fingerprint, getInstall } from './state.js';
 
 export type Sensor = 'dns' | 'http';
 
@@ -74,6 +74,14 @@ export function expectedSensors(types: LureKind[]): Sensor[] {
 
 const realSleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
+function urlEndsWithId(url: string, id: string): boolean {
+	try {
+		return new URL(url).hostname.split('.')[0]?.endsWith(id) === true;
+	} catch {
+		return false;
+	}
+}
+
 function describeFailure(label: string, error: unknown): string {
 	// Only the error code: the message of a network error contains the host, i.e. a lure value.
 	const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -97,32 +105,61 @@ export async function runTest(opts: TestOptions, deps: TestRunnerDeps): Promise<
 	}
 	const content = readFileSync(envPath, 'utf8');
 
-	const dnsLure = state.lures.find((l) => l.type === 'dns');
-	const httpLure = state.lures.find((l) => l.type === 'http_key');
-	const wanted = [dnsLure?.variables.url, httpLure?.variables.url, httpLure?.variables.key].filter(
-		(n): n is string => typeof n === 'string'
-	);
-	// Only the installed variable names are ever read: nothing else in the file is touched.
-	const values = readLureValues(content, wanted);
-	const value = (name: string | undefined): string | undefined => {
-		const v = name === undefined ? undefined : values.get(name);
-		return v === undefined || v === '' ? undefined : v;
-	};
-	for (const name of wanted) {
-		if (value(name) === undefined) {
-			throw new CliError(`${name} is missing or empty in ${envPath}. Is the decoy block there?`);
-		}
+	if (state.lures.some((l) => l.fingerprints === undefined)) {
+		throw new CliError(
+			'This install predates decoy fingerprints, so `test` cannot tell your decoys from real values. Run `canarymark uninstall`, then `canarymark init` again.'
+		);
 	}
 
+	// Only the installed variable names are ever read: nothing else in the file is touched.
+	const wantedNames = state.lures.flatMap((l) => Object.values(l.variables));
+	const values = readLureValues(content, wantedNames);
+	const warnings: string[] = [];
+
+	// A value is used only if it is the decoy that was installed: same fingerprint and, for a URL,
+	// a first host label ending with the lure id. Anything else (a real secret that happens to sit
+	// under the same name, a block never pasted) is never sent anywhere.
+	const usable = state.lures.filter((lure) => {
+		const bad: string[] = [];
+		for (const [role, name] of Object.entries(lure.variables)) {
+			const value = values.get(name);
+			const expected = lure.fingerprints?.[role];
+			if (
+				value === undefined ||
+				value === '' ||
+				expected === undefined ||
+				fingerprint(value) !== expected ||
+				(role === 'url' && !urlEndsWithId(value, lure.id))
+			) {
+				bad.push(name);
+			}
+		}
+		if (bad.length > 0) {
+			warnings.push(
+				`Skipped the ${lure.type} decoy: ${bad.join(', ')} in ${envPath} is missing or is not the decoy installed by CanaryMark.`
+			);
+		}
+		return bad.length === 0;
+	});
+	if (usable.length === 0) {
+		throw new CliError(
+			`None of the installed decoys is present in ${envPath} (${wantedNames.join(', ')}). Nothing was sent. Is the decoy block there?`
+		);
+	}
+	const lureValue = (lure: (typeof usable)[number] | undefined, role: string) =>
+		lure === undefined ? undefined : values.get(lure.variables[role] as string);
+	const dnsLure = usable.find((l) => l.type === 'dns');
+	const httpLure = usable.find((l) => l.type === 'http_key');
+
+	// Every installed sensor is expected; only those of usable decoys are triggered and awaited.
 	const expected = expectedSensors(state.lures.map((l) => l.type));
+	const triggered = expectedSensors(usable.map((l) => l.type));
 	if (expected.length === 0) {
 		throw new CliError('This install has no lure that a test can trigger.');
 	}
 
 	const test = await deps.api.createTest(state.appId, environment);
-	const warnings: string[] = [];
-
-	const dnsUrl = value(dnsLure?.variables.url) ?? value(httpLure?.variables.url);
+	const dnsUrl = lureValue(dnsLure, 'url') ?? lureValue(httpLure, 'url');
 	if (dnsUrl !== undefined) {
 		const name = freshDnsName(dnsUrl, (deps.nonce ?? randomNonce)());
 		try {
@@ -133,8 +170,8 @@ export async function runTest(opts: TestOptions, deps: TestRunnerDeps): Promise<
 		}
 	}
 
-	const httpUrl = value(httpLure?.variables.url);
-	const httpKey = value(httpLure?.variables.key);
+	const httpUrl = lureValue(httpLure, 'url');
+	const httpKey = lureValue(httpLure, 'key');
 	if (httpUrl !== undefined && httpKey !== undefined) {
 		try {
 			await (deps.fetch ?? fetch)(httpUrl, {
@@ -150,7 +187,7 @@ export async function runTest(opts: TestOptions, deps: TestRunnerDeps): Promise<
 
 	const sensors: TestReport['sensors'] = Object.fromEntries(expected.map((s) => [s, null]));
 	if (!opts.wait) {
-		return { sensors, ok: true, warnings };
+		return { sensors, ok: triggered.length === expected.length, warnings };
 	}
 
 	const timeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -165,7 +202,7 @@ export async function runTest(opts: TestOptions, deps: TestRunnerDeps): Promise<
 				sensors[sensor] = { delaySeconds: reading.delay_seconds };
 			}
 		}
-		if (expected.every((s) => sensors[s]) || elapsed >= timeout) {
+		if (triggered.every((s) => sensors[s]) || elapsed >= timeout) {
 			break;
 		}
 		await sleep(interval);

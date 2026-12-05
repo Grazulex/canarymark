@@ -21,3 +21,10 @@ The CLI never sends the content of your `.env` or any variable name or value tak
 exact list of what each command sends is in the README, and `tests/contract.test.ts` enforces it.
 A change that adds a field must be an explicit, reviewed decision. The CLI is meant to run on a
 developer workstation, never on a server.
+
+## Release
+
+Packages are published from GitHub Actions with npm trusted publishing (OIDC) and provenance; no
+long-lived npm token exists. Actions are pinned to full commit SHAs. Trusted publishing and the
+GitHub environment `npm` (restricted to `v*` tags) must be configured on npm and GitHub before the
+first release.

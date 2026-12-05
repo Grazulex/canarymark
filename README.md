@@ -89,6 +89,14 @@ alerts), and an attacker who reaches the server would know which variables to av
 
 The production install stays "declared" until it is verified: the CLI cannot read the server.
 
+## Releasing
+
+Releases are published by GitHub Actions on a `v*` tag, with npm trusted publishing (OIDC, no npm
+token stored). Before the first release, configure it once: on npmjs.com add a trusted publisher
+for this package (repository `Grazulex/canarymark`, workflow `publish.yml`, environment `npm`), and
+on GitHub create the environment `npm` restricted to `v*` tags. The tag must match the version in
+`package.json`.
+
 ## License
 
 MIT

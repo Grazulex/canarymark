@@ -1,10 +1,16 @@
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { CliError } from '../utils/errors.js';
 import { configDir, statePath } from './paths.js';
 
 export type LureKind = 'dns' | 'http_key' | 'route';
 
-/** Names and ids only: a lure value is never stored here. */
+/** SHA-256 hex of a lure value: lets `test` recognise the decoy without keeping it. */
+export function fingerprint(value: string): string {
+	return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+/** Names, ids and fingerprints only: a lure value is never stored here. */
 export type InstallState = {
 	appId: number;
 	appName: string;
@@ -15,7 +21,13 @@ export type InstallState = {
 	footer: string;
 	/** Name (never the value) of the app-token variable added by `snippets`, if any. */
 	tokenVariable?: string;
-	lures: { id: string; type: LureKind; variables: Record<string, string> }[];
+	lures: {
+		id: string;
+		type: LureKind;
+		variables: Record<string, string>;
+		/** role => fingerprint of the value. Absent in states written by older versions. */
+		fingerprints?: Record<string, string>;
+	}[];
 };
 
 type StateFile = Record<string, Record<string, InstallState>>;
@@ -49,6 +61,22 @@ function read(): StateFile {
 	for (const environments of Object.values(data)) {
 		if (!isObject(environments) || !Object.values(environments).every(isObject)) {
 			throw corrupt();
+		}
+		for (const install of Object.values(environments)) {
+			const lures = (install as Record<string, unknown>).lures;
+			if (lures !== undefined && !Array.isArray(lures)) {
+				throw corrupt();
+			}
+			for (const lure of lures ?? []) {
+				const fingerprints = isObject(lure) ? lure.fingerprints : undefined;
+				if (
+					fingerprints !== undefined &&
+					(!isObject(fingerprints) ||
+						!Object.values(fingerprints).every((f) => typeof f === 'string'))
+				) {
+					throw corrupt();
+				}
+			}
 		}
 	}
 	return data as StateFile;

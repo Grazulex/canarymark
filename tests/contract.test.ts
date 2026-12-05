@@ -25,8 +25,38 @@ const ALLOWED: Record<string, string[]> = {
 	'GET /v1/tests/:id': [],
 };
 
-const DNS_URL = 'https://s3-eu-a7f3c2e2b2d4qk6m.t.d.net';
-const HTTP_URL = 'https://ledger.example.test/v1';
+/** Query keys each route may carry. */
+const ALLOWED_QUERY: Record<string, string[]> = {
+	'GET /v1/apps/:id/status': ['environment'],
+};
+
+const DNS_ID = 'a7f3c2e2b2d4qk6m';
+const HTTP_ID = 'k9x2m4p7q1w3e5r8';
+const DNS_URL = `https://s3-eu-${DNS_ID}.t.d.net`;
+const HTTP_URL = `https://svc-${HTTP_ID}.example.test/v1`;
+/** Names that exist in the .env but are never proposed by the API. */
+const ENV_ONLY_NAMES = [
+	'APP_KEY',
+	'DB_PASSWORD',
+	'AWS_SECRET_ACCESS_KEY',
+	'ARCHIVE_URL_OLD',
+	'ARCHIVE_ENDPOINT_URL',
+	'LEDGER_KEY_PROD',
+	'LEDGER_API_KEY',
+	'LEDGER_TOKEN',
+	'REPORT_API_TOKEN',
+	'CANARYMARK_TOKEN',
+	'SECRET',
+	'QUOTED',
+];
+const LURE_CANDIDATES = [
+	'ARCHIVE_URL',
+	'ARCHIVE_ENDPOINT',
+	'LEDGER_URL',
+	'LEDGER_BASE_URL',
+	'LEDGER_KEY',
+	'LEDGER_SECRET',
+];
 const HTTP_KEY = 'lk_fictive_0123456789';
 const LURE_VALUES = [DNS_URL, HTTP_URL, HTTP_KEY];
 const APP_TOKEN = 'cm_app_token_fictive';
@@ -117,14 +147,14 @@ function fakeApi() {
 				block: { header: '# Legacy archive settings', footer: '# End legacy archive' },
 				lures: [
 					{
-						id: 'l1',
+						id: DNS_ID,
 						type: 'dns',
 						variables: [
 							{ role: 'url', candidates: ['ARCHIVE_URL', 'ARCHIVE_ENDPOINT'], value: DNS_URL },
 						],
 					},
 					{
-						id: 'l2',
+						id: HTTP_ID,
 						type: 'http_key',
 						variables: [
 							{ role: 'url', candidates: ['LEDGER_URL', 'LEDGER_BASE_URL'], value: HTTP_URL },
@@ -145,8 +175,8 @@ function fakeApi() {
 				verified_at: null,
 				last_event_at: null,
 				lures: [
-					{ id: 'l1', type: 'dns', state: 'armed', variables: {} },
-					{ id: 'l2', type: 'http_key', state: 'armed', variables: {} },
+					{ id: DNS_ID, type: 'dns', state: 'armed', variables: {} },
+					{ id: HTTP_ID, type: 'http_key', state: 'armed', variables: {} },
 				],
 			});
 		}
@@ -228,6 +258,14 @@ describe('the no-secrets contract', () => {
 			const allowed = ALLOWED[call.key];
 			expect(allowed, `unexpected API call: ${call.key}`).toBeDefined();
 			expect(call.url).not.toContain(MARKER);
+			const queryKeys = [...new URL(call.url).searchParams.keys()];
+			for (const key of queryKeys) {
+				expect(ALLOWED_QUERY[call.key] ?? [], `${call.key} sent query key "${key}"`).toContain(key);
+			}
+			for (const name of ENV_ONLY_NAMES) {
+				expect(call.url).not.toContain(name);
+				expect(call.body ?? '').not.toContain(name);
+			}
 			expect(JSON.stringify(call.headers)).not.toContain(MARKER);
 			if (call.body === undefined) {
 				expect(allowed, `${call.key} should carry a body`).toEqual([]);
@@ -244,6 +282,14 @@ describe('the no-secrets contract', () => {
 		const confirms = calls.filter((c) => c.key.endsWith('/confirm'));
 		expect(confirms.length).toBe(2);
 		for (const call of confirms) {
+			const sent = (
+				JSON.parse(call.body as string) as { variables: Record<string, Record<string, string>> }
+			).variables;
+			for (const roles of Object.values(sent)) {
+				for (const name of Object.values(roles)) {
+					expect(LURE_CANDIDATES, `"${name}" is not an API candidate`).toContain(name);
+				}
+			}
 			for (const value of [...LURE_VALUES, MARKER]) {
 				expect(call.body).not.toContain(value);
 			}
@@ -294,6 +340,46 @@ describe('the no-secrets contract', () => {
 		expect(request?.headers).toEqual({ Authorization: `Bearer ${HTTP_KEY}` });
 		expect(JSON.stringify(request)).not.toContain(MARKER);
 		expect((request?.init as { body?: unknown }).body).toBeUndefined();
+	});
+
+	test('test --env-file never sends a value that is not the installed decoy', async () => {
+		writeEnv();
+		const { api, calls } = fakeApi();
+		await install({ ...baseOpts, environment: 'production', print: true }, { api, cwd: project });
+		// The block was never pasted: the lure names hold real values.
+		const prod = join(dir, 'production.env');
+		writeFileSync(
+			prod,
+			[
+				`ARCHIVE_URL=${MARKER}`,
+				`LEDGER_URL=https://${MARKER.toLowerCase()}.example.org`,
+				`LEDGER_KEY=${MARKER}`,
+				`APP_KEY=${MARKER}`,
+			].join('\n')
+		);
+		const sensorCalls: string[] = [];
+		const before = calls.length;
+		await expect(
+			runTest(
+				{ wait: false, envFile: prod, environment: 'production' },
+				{
+					api,
+					cwd: project,
+					resolveDns: async (name) => {
+						sensorCalls.push(`dns:${name}`);
+						return [];
+					},
+					fetch: async (input, init) => {
+						sensorCalls.push(`http:${String(input)}:${JSON.stringify(init)}`);
+						return new Response('ok');
+					},
+				}
+			)
+		).rejects.toThrow(/Nothing was sent/);
+		expect(sensorCalls).toEqual([]);
+		expect(calls.length).toBe(before);
+		expect(JSON.stringify(calls)).not.toContain(MARKER);
+		expect(JSON.stringify(calls)).not.toContain(MARKER.toLowerCase());
 	});
 
 	test('only ApiClient calls the API', () => {
