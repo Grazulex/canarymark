@@ -6,6 +6,7 @@ import { dotenv } from '../src/profiles/dotenv.js';
 import { detectProfile, profiles } from '../src/profiles/index.js';
 import { laravel } from '../src/profiles/laravel.js';
 import type { SnippetContext } from '../src/profiles/types.js';
+import { CliError } from '../src/utils/errors.js';
 
 const CTX: SnippetContext = {
 	apiUrl: 'https://api.example.test',
@@ -57,7 +58,7 @@ describe('profiles', () => {
 	});
 
 	test('laravel snippet returns 404, swallows errors and reads config', () => {
-		const code = (laravel.snippets?.(CTX) ?? []).map((s) => s.content).join('\n');
+		const code = (laravel.snippets?.(CTX) ?? [])[0].content;
 		expect(code).toContain('abort(404)');
 		expect(code).toContain("config('services.decoy_hits");
 		expect(code).not.toContain("env('");
@@ -68,7 +69,15 @@ describe('profiles', () => {
 		expect(code).toContain("'/backup.sql'");
 		expect(code).toContain("'/.env.bak'");
 		expect(code).toContain("'/storage/dump.zip'");
-		expect(code).toContain('DECOY_HITS_TOKEN');
-		expect(code).toContain('Disallow: /backup.sql');
+	});
+
+	test('services.php entry uses env() and names are validated', () => {
+		const services = (laravel.snippets?.(CTX) ?? [])[1].content;
+		expect(services).toContain("env('DECOY_HITS_TOKEN')");
+		expect((laravel.snippets?.(CTX) ?? [])[2].content).toContain('Disallow: /backup.sql');
+		expect((laravel.snippets?.(CTX) ?? [])[2].content).toContain('Disallow: /backup.sql');
+		expect(() => laravel.snippets?.({ ...CTX, configKey: "x'] => evil()" })).toThrow(CliError);
+		expect(() => laravel.snippets?.({ ...CTX, envVariable: 'A B' })).toThrow(CliError);
+		expect(() => laravel.snippets?.({ ...CTX, configKey: '' })).toThrow(CliError);
 	});
 });

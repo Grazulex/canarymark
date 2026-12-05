@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { CliError } from '../utils/errors.js';
 import { configDir, statePath } from './paths.js';
 
 export type LureKind = 'dns' | 'http_key' | 'route';
@@ -17,24 +18,52 @@ export type InstallState = {
 
 type StateFile = Record<string, Record<string, InstallState>>;
 
+const isObject = (v: unknown): v is Record<string, unknown> =>
+	typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function corrupt(): CliError {
+	return new CliError(`${statePath()} is corrupt. Fix or delete it, then run the command again.`);
+}
+
 function read(): StateFile {
+	let raw: string;
 	try {
-		const data = JSON.parse(readFileSync(statePath(), 'utf8'));
-		return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+		raw = readFileSync(statePath(), 'utf8');
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
 			return {};
 		}
 		throw error;
 	}
+	let data: unknown;
+	try {
+		data = JSON.parse(raw);
+	} catch {
+		throw corrupt();
+	}
+	if (!isObject(data)) {
+		throw corrupt();
+	}
+	for (const environments of Object.values(data)) {
+		if (!isObject(environments) || !Object.values(environments).every(isObject)) {
+			throw corrupt();
+		}
+	}
+	return data as StateFile;
 }
 
 function write(state: StateFile): void {
 	mkdirSync(configDir(), { recursive: true, mode: 0o700 });
 	chmodSync(configDir(), 0o700);
-	// `mode` only applies when the file is created: chmod covers a pre-existing wider file.
-	writeFileSync(statePath(), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-	chmodSync(statePath(), 0o600);
+	const temp = `${statePath()}.${process.pid}.${Date.now()}.tmp`;
+	try {
+		writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+		chmodSync(temp, 0o600);
+		renameSync(temp, statePath());
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
+	}
 }
 
 export function getInstall(projectPath: string, environment: string): InstallState | null {

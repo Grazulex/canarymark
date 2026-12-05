@@ -1,11 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { CliError } from '../utils/errors.js';
 import type { Profile, Snippet, SnippetContext } from './types.js';
 
 const ROUTES = ['/backup.sql', '/.env.bak', '/storage/dump.zip'];
 
 function phpString(value: string): string {
 	return `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
+}
+
+const NAME = /^[A-Za-z0-9_]+$/;
+
+function assertName(label: string, value: string): void {
+	if (!NAME.test(value)) {
+		throw new CliError(`Invalid ${label} "${value}": only letters, digits and underscores.`);
+	}
 }
 
 function routesSnippet(ctx: SnippetContext): Snippet {
@@ -49,7 +58,7 @@ function configSnippet(ctx: SnippetContext): Snippet {
 	const content = `// In config/services.php, inside the returned array.
 // The token goes through config so it survives \`config:cache\`.
 ${phpString(ctx.configKey)} => [
-    'token' => env("${ctx.envVariable}"),
+    'token' => env(${phpString(ctx.envVariable)}),
 ],
 `;
 	return { title: 'Token entry', path: 'config/services.php', content };
@@ -77,5 +86,9 @@ export const laravel: Profile = {
 	},
 	targets: { env: '.env', example: '.env.example' },
 	configCachePath: 'bootstrap/cache/config.php',
-	snippets: (ctx) => [routesSnippet(ctx), configSnippet(ctx), robotsSnippet()],
+	snippets: (ctx) => {
+		assertName('config key', ctx.configKey);
+		assertName('environment variable name', ctx.envVariable);
+		return [routesSnippet(ctx), configSnippet(ctx), robotsSnippet()];
+	},
 };

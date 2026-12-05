@@ -1,9 +1,19 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { statePath } from '../src/core/paths.js';
 import { type InstallState, deleteInstall, getInstall, saveInstall } from '../src/core/state.js';
+import { CliError } from '../src/utils/errors.js';
 
 const INSTALL: InstallState = {
 	appId: 7,
@@ -66,5 +76,24 @@ describe('state', () => {
 		saveInstall('/p', INSTALL);
 		expect(statSync(statePath()).mode & 0o777).toBe(0o600);
 		expect(readFileSync(statePath(), 'utf8')).not.toContain('value');
+	});
+
+	test('a corrupt or malformed state file fails loudly and is left untouched', () => {
+		mkdirSync(join(dir, 'canarymark'), { recursive: true });
+		for (const bad of ['{nope', '[]', '{"/p":"x"}', '{"/p":{"local":"x"}}']) {
+			writeFileSync(statePath(), bad);
+			expect(() => getInstall('/p', 'local')).toThrow(CliError);
+			expect(() => saveInstall('/p', INSTALL)).toThrow(statePath());
+			expect(readFileSync(statePath(), 'utf8')).toBe(bad);
+		}
+	});
+
+	test('a pre-existing 0644 state file ends 0600, with no temp file left', () => {
+		mkdirSync(join(dir, 'canarymark'), { recursive: true });
+		writeFileSync(statePath(), '{}', { mode: 0o644 });
+		chmodSync(statePath(), 0o644);
+		saveInstall('/p', INSTALL);
+		expect(statSync(statePath()).mode & 0o777).toBe(0o600);
+		expect(readdirSync(join(dir, 'canarymark'))).toEqual(['state.json']);
 	});
 });
