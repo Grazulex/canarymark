@@ -6,12 +6,14 @@ import {
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
+	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { LureBatch, VariableNames } from '../src/core/api-client.js';
 import { definedNames, readLureValues } from '../src/core/env-file.js';
@@ -67,7 +69,14 @@ type Calls = {
 	confirmLures: { appId: number; batchId: string; variables: VariableNames }[];
 };
 
-function fakeApi(opts: { batch?: LureBatch; ensureError?: Error; confirmError?: Error } = {}): {
+function fakeApi(
+	opts: {
+		batch?: LureBatch;
+		ensureError?: Error;
+		confirmError?: Error;
+		onConfirm?: () => void;
+	} = {}
+): {
 	api: InstallDeps['api'];
 	calls: Calls;
 } {
@@ -86,6 +95,7 @@ function fakeApi(opts: { batch?: LureBatch; ensureError?: Error; confirmError?: 
 		},
 		async confirmLures(appId, batchId, variables) {
 			calls.confirmLures.push({ appId, batchId, variables });
+			opts.onConfirm?.();
 			if (opts.confirmError) {
 				throw opts.confirmError;
 			}
@@ -153,7 +163,7 @@ describe('install', () => {
 		expect(r.printed).toContain(HEADER);
 		expect(r.printed).toContain('ARCHIVE_URL=https://t-l1.example.test');
 		expect(calls.confirmLures).toHaveLength(1);
-		expect(getInstall(resolve(dir), 'production')?.written).toBe(false);
+		expect(getInstall(realpathSync(dir), 'production')?.written).toBe(false);
 	});
 
 	test.each(['ci', 'staging'] as const)('%s prints even without --print', async (environment) => {
@@ -187,7 +197,7 @@ describe('install', () => {
 				},
 			},
 		]);
-		const state = getInstall(resolve(dir), 'local');
+		const state = getInstall(realpathSync(dir), 'local');
 		expect(state).toEqual({
 			appId: 7,
 			appName: 'shop',
@@ -234,7 +244,7 @@ describe('install', () => {
 
 	test('refuses when the block already exists and points to uninstall', async () => {
 		writeFileSync(join(dir, '.env'), `${ENV}${HEADER}\nARCHIVE_URL=x\n${FOOTER}\n`);
-		saveInstall(resolve(dir), {
+		saveInstall(realpathSync(dir), {
 			appId: 7,
 			appName: 'shop',
 			environment: 'local',
@@ -251,7 +261,7 @@ describe('install', () => {
 	});
 
 	test('a stale state whose header is gone does not block', async () => {
-		saveInstall(resolve(dir), {
+		saveInstall(realpathSync(dir), {
 			appId: 7,
 			appName: 'shop',
 			environment: 'local',
@@ -263,7 +273,7 @@ describe('install', () => {
 		const { api } = fakeApi();
 		const r = await install(OPTS, { api, cwd: dir });
 		expect(r.status).toBe('written');
-		expect(getInstall(resolve(dir), 'local')?.header).toBe(HEADER);
+		expect(getInstall(realpathSync(dir), 'local')?.header).toBe(HEADER);
 	});
 
 	test('warns when the laravel config is cached', async () => {
@@ -315,7 +325,7 @@ describe('install', () => {
 		expect(envFile()).toBe(content);
 		expect(exampleFile()).toBe(EXAMPLE);
 		expect(calls.confirmLures).toHaveLength(0);
-		expect(getInstall(resolve(dir), 'local')).toBeNull();
+		expect(getInstall(realpathSync(dir), 'local')).toBeNull();
 	});
 
 	test('refuses when .env is tracked by git', async () => {
@@ -345,8 +355,54 @@ describe('install', () => {
 		expect(calls.confirmLures).toHaveLength(1);
 		expect(envFile()).toBe(ENV);
 		expect(exampleFile()).toBe(EXAMPLE);
-		expect(getInstall(resolve(dir), 'local')).toBeNull();
+		expect(getInstall(realpathSync(dir), 'local')).toBeNull();
 	});
+
+	test('keys the state by the real path of a symlinked cwd', async () => {
+		const link = join(config, 'project-link');
+		symlinkSync(dir, link);
+		const { api } = fakeApi();
+		await install(OPTS, { api, cwd: link });
+		const raw = JSON.parse(readFileSync(join(config, 'canarymark', 'state.json'), 'utf8'));
+		expect(Object.keys(raw)).toEqual([realpathSync(dir)]);
+		expect(getInstall(realpathSync(dir), 'local')?.written).toBe(true);
+	});
+
+	test('a failed rollback says which lines to delete by hand', async () => {
+		const { api } = fakeApi({
+			confirmError: new CliError('Batch revoked'),
+			// The project folder becomes read-only: restoring the files cannot work.
+			onConfirm: () => chmodSync(dir, 0o500),
+		});
+		try {
+			const error = await install(OPTS, { api, cwd: dir }).catch((e) => e);
+			expect(error).toBeInstanceOf(CliError);
+			expect(error.message).toContain('could not be removed');
+			expect(error.message).toContain(HEADER);
+			expect(error.message).toContain(FOOTER);
+			expect(error.message).toContain('by hand');
+		} finally {
+			chmodSync(dir, 0o700);
+		}
+		expect(getInstall(realpathSync(dir), 'local')).toBeNull();
+	});
+
+	test.each([false, true])(
+		'a corrupt state fails before any API call (print: %s)',
+		async (print) => {
+			mkdirSync(join(config, 'canarymark'), { recursive: true });
+			writeFileSync(join(config, 'canarymark', 'state.json'), '{not json');
+			for (const environment of ['local', 'production'] as const) {
+				const { api, calls } = fakeApi();
+				await expect(
+					install({ ...OPTS, print, environment }, { api, cwd: dir })
+				).rejects.toBeInstanceOf(CliError);
+				expect(calls.ensureApp).toHaveLength(0);
+				expect(calls.createLures).toHaveLength(0);
+			}
+			expect(envFile()).toBe(ENV);
+		}
+	);
 
 	test('an API 402 leaves every file untouched', async () => {
 		const before = snapshot(dir);
@@ -387,19 +443,24 @@ describe('install', () => {
 		expect(existsSync(join(config, 'canarymark', 'state.json'))).toBe(false);
 	});
 
-	test.each(['1ARCHIVE', 'ARCHIVE-URL', 'ARCHIVE URL', ''])(
-		'rejects an invalid variable name %j',
-		async (bad) => {
-			const b = batch();
-			const lure = b.lures[0];
-			if (!lure?.variables[0]) throw new Error('fixture');
-			lure.variables[0].candidates = [bad];
-			const { api, calls } = fakeApi({ batch: b });
-			await expect(install(OPTS, { api, cwd: dir })).rejects.toBeInstanceOf(CliError);
-			expect(envFile()).toBe(ENV);
-			expect(calls.confirmLures).toHaveLength(0);
-		}
-	);
+	test.each([
+		'1ARCHIVE',
+		'ARCHIVE-URL',
+		'ARCHIVE URL',
+		'',
+		'archive_url',
+		'Archive_URL',
+		'_ARCHIVE',
+	])('rejects an invalid variable name %j', async (bad) => {
+		const b = batch();
+		const lure = b.lures[0];
+		if (!lure?.variables[0]) throw new Error('fixture');
+		lure.variables[0].candidates = [bad];
+		const { api, calls } = fakeApi({ batch: b });
+		await expect(install(OPTS, { api, cwd: dir })).rejects.toBeInstanceOf(CliError);
+		expect(envFile()).toBe(ENV);
+		expect(calls.confirmLures).toHaveLength(0);
+	});
 
 	test.each(['dotenv', 'json', 'yaml'] as const)('prints %s', async (format) => {
 		const { api } = fakeApi();
@@ -418,9 +479,9 @@ describe('install', () => {
 			parsed = {};
 			for (const line of printed.split('\n')) {
 				if (line === '' || line.startsWith('#')) continue;
-				const match = /^([A-Za-z_][A-Za-z0-9_]*): (".*")$/.exec(line);
+				const match = /^("[A-Z][A-Z0-9_]*"): (".*")$/.exec(line);
 				expect(match, line).not.toBeNull();
-				parsed[match?.[1] as string] = JSON.parse(match?.[2] as string);
+				parsed[JSON.parse(match?.[1] as string)] = JSON.parse(match?.[2] as string);
 			}
 		} else {
 			const names = [...definedNames(printed)];
@@ -428,9 +489,12 @@ describe('install', () => {
 			expect(printed.split('\n')[0]).toBe(HEADER);
 		}
 		expect(parsed).toEqual(expected);
+		if (format === 'yaml') {
+			expect(printed).toContain('"LEDGER_KEY": "lk_123"');
+		}
 		expect(envFile()).toBe(ENV);
 		expect(exampleFile()).toBe(EXAMPLE);
-		expect(getInstall(resolve(dir), 'local')?.written).toBe(false);
+		expect(getInstall(realpathSync(dir), 'local')?.written).toBe(false);
 	});
 
 	test('--print with a real .env does not read it', async () => {

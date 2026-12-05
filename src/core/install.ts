@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { detectProfile } from '../profiles/index.js';
 import { CliError } from '../utils/errors.js';
 import type {
@@ -38,7 +38,8 @@ export type InstallDeps = {
 	now?: () => Date;
 };
 
-const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Same rule as the API's confirm route. */
+const VARIABLE_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 type Chosen = { name: string; value: string };
 
@@ -108,21 +109,22 @@ function render(batch: LureBatch, entries: Chosen[], format: InstallOptions['for
 	}
 	if (format === 'yaml') {
 		const comment = (line: string) => (line.startsWith('#') ? [line] : []);
-		const lines = entries.map((e) => `${e.name}: ${JSON.stringify(e.value)}`);
+		const lines = entries.map((e) => `${JSON.stringify(e.name)}: ${JSON.stringify(e.value)}`);
 		return `${[...comment(header), ...lines, ...comment(footer)].join('\n')}\n`;
 	}
 	return appendBlock('', { header, footer, entries: entries.map((e) => [e.name, e.value]) });
 }
 
-/** Restores a file to its previous content, ignoring what cannot be restored. */
-function restore(path: string, content: string | null): void {
+/** Restores a file to its previous content. Returns false when that failed. */
+function restore(path: string, content: string | null): boolean {
 	if (content === null) {
-		return;
+		return true;
 	}
 	try {
 		writeAtomic(path, content);
+		return true;
 	} catch {
-		// best effort: the original error matters more
+		return false;
 	}
 }
 
@@ -143,12 +145,14 @@ export async function install(opts: InstallOptions, deps: InstallDeps): Promise<
 		throw new CliError('The app name is empty.');
 	}
 
-	const project = resolve(deps.cwd);
+	const project = realpathSync(deps.cwd);
 	const profile = detectProfile(project);
 	const envPath = join(project, profile.targets.env);
 	const examplePath = join(project, profile.targets.example);
 	const write = opts.environment === 'local' && !opts.print;
 	const warnings: string[] = [];
+	// Read first: a corrupt state.json must fail before any lure is created.
+	const existing = getInstall(project, opts.environment);
 
 	let original: string | null = null;
 	if (write) {
@@ -163,7 +167,6 @@ export async function install(opts: InstallOptions, deps: InstallDeps): Promise<
 			);
 		}
 		original = readFileSync(envPath, 'utf8');
-		const existing = getInstall(project, opts.environment);
 		if (existing?.written && hasLine(original, existing.header)) {
 			throw new CliError(
 				`Lures are already installed in ${profile.targets.env}. Run \`canarymark uninstall\` first.`
@@ -210,8 +213,25 @@ export async function install(opts: InstallOptions, deps: InstallDeps): Promise<
 			}
 			await deps.api.confirmLures(created.id, batch.batch_id, names);
 		} catch (error) {
-			restore(examplePath, exampleOriginal);
-			restore(envPath, original);
+			const exampleRestored = restore(examplePath, exampleOriginal);
+			const envRestored = restore(envPath, original);
+			if (!envRestored || !exampleRestored) {
+				const reason = error instanceof Error ? error.message : String(error);
+				const steps: string[] = [];
+				if (!envRestored) {
+					steps.push(
+						`in ${profile.targets.env}, delete by hand the lines from "${batch.block.header}" to "${batch.block.footer}"`
+					);
+				}
+				if (!exampleRestored) {
+					steps.push(
+						`in ${profile.targets.example}, delete by hand the empty ${entries.map((e) => e.name).join(', ')}`
+					);
+				}
+				throw new CliError(
+					`${reason}\nThe lures could not be removed after this error: ${steps.join('; ')}.`
+				);
+			}
 			throw error;
 		}
 	} else {
