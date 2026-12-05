@@ -1,0 +1,180 @@
+import { CliError } from '../utils/errors.js';
+import { readToken } from './credentials.js';
+
+export type EnvironmentType = 'local' | 'ci' | 'staging' | 'production';
+export type LureType = 'dns' | 'http_key';
+export type Profile = 'laravel' | 'dotenv';
+export type Presence = 'declared' | 'verified' | 'absent';
+
+export interface App {
+	id: number;
+	name: string;
+}
+
+export interface LureVariable {
+	role: string;
+	candidates: string[];
+	value: string;
+}
+
+export interface GeneratedLure {
+	id: string;
+	type: LureType;
+	variables: LureVariable[];
+}
+
+export interface LureBatch {
+	batch_id: string;
+	block: { header: string; footer: string };
+	lures: GeneratedLure[];
+}
+
+/** lure public id => role => variable name */
+export type VariableNames = Record<string, Record<string, string>>;
+
+export interface Status {
+	presence: Presence;
+	verified_at: string | null;
+	last_event_at: string | null;
+	lures: { id: string; type: LureType; state: string; variables: Record<string, string> }[];
+}
+
+export interface AppToken {
+	token: string;
+	candidates: string[];
+	hits_url: string;
+	routes: string[];
+}
+
+export interface SensorTest {
+	id: number;
+	expires_at: string;
+}
+
+export interface SensorReading {
+	received_at: string;
+	delay_seconds: number;
+}
+
+export interface SensorTestResult {
+	sensors: { dns?: SensorReading | null; http?: SensorReading | null };
+}
+
+/** `aws` lures are v1: whatever the API returns about them is ignored. */
+const isSupported = (type: string): boolean => type !== 'aws';
+
+export class ApiClient {
+	private readonly baseUrl: string;
+
+	constructor(
+		baseUrl: string,
+		private readonly token: string,
+		private readonly fetchImpl: typeof fetch = fetch
+	) {
+		this.baseUrl = baseUrl.replace(/\/+$/, '');
+	}
+
+	ensureApp(name: string): Promise<App> {
+		return this.request<App>('POST', '/v1/apps', { name });
+	}
+
+	async createLures(
+		appId: number,
+		body: { environment: EnvironmentType; profile: Profile; types: LureType[] }
+	): Promise<LureBatch> {
+		const batch = await this.request<LureBatch>('POST', `/v1/apps/${appId}/lures`, body);
+		return { ...batch, lures: batch.lures.filter((lure) => isSupported(lure.type)) };
+	}
+
+	confirmLures(
+		appId: number,
+		batchId: string,
+		variables: VariableNames
+	): Promise<{ presence: Presence }> {
+		return this.request('POST', `/v1/apps/${appId}/lures/${batchId}/confirm`, { variables });
+	}
+
+	async status(appId: number, environment: EnvironmentType): Promise<Status> {
+		const status = await this.request<Status>(
+			'GET',
+			`/v1/apps/${appId}/status?environment=${encodeURIComponent(environment)}`
+		);
+		return { ...status, lures: status.lures.filter((lure) => isSupported(lure.type)) };
+	}
+
+	createAppToken(appId: number, environment: EnvironmentType): Promise<AppToken> {
+		return this.request('POST', `/v1/apps/${appId}/app-token`, { environment });
+	}
+
+	async revokeLures(appId: number, environment: EnvironmentType): Promise<void> {
+		await this.request('DELETE', `/v1/apps/${appId}/environments/${environment}/lures`);
+	}
+
+	createTest(appId: number, environment: EnvironmentType): Promise<SensorTest> {
+		return this.request('POST', `/v1/apps/${appId}/tests`, { environment });
+	}
+
+	async getTest(id: number): Promise<SensorTestResult> {
+		const result = await this.request<SensorTestResult & { sensors: Record<string, unknown> }>(
+			'GET',
+			`/v1/tests/${id}`
+		);
+		const { aws: _aws, ...sensors } = result.sensors;
+		return { sensors };
+	}
+
+	private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+		const headers: Record<string, string> = {
+			Accept: 'application/json',
+			Authorization: `Bearer ${this.token}`,
+		};
+		if (body !== undefined) {
+			headers['Content-Type'] = 'application/json';
+		}
+
+		let response: Response;
+		try {
+			response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+				method,
+				headers,
+				body: body === undefined ? undefined : JSON.stringify(body),
+			});
+		} catch {
+			throw new CliError(
+				`Could not reach the CanaryMark API at ${this.baseUrl}. Check your connection.`
+			);
+		}
+
+		if (!response.ok) {
+			throw new CliError(await errorMessage(response));
+		}
+		if (response.status === 204) {
+			return undefined as T;
+		}
+		return (await response.json()) as T;
+	}
+}
+
+async function errorMessage(response: Response): Promise<string> {
+	try {
+		const body = (await response.json()) as { error?: { message?: unknown } };
+		if (typeof body.error?.message === 'string') {
+			return body.error.message;
+		}
+	} catch {
+		// not JSON: fall through to the generic message
+	}
+	return `The CanaryMark API answered with an unexpected error (HTTP ${response.status}).`;
+}
+
+export function apiFromEnv(): ApiClient {
+	const url = process.env.CANARYMARK_API_URL;
+	if (!url) {
+		throw new CliError('CANARYMARK_API_URL is not set. Set it to the URL of your CanaryMark API.');
+	}
+	const token = readToken();
+	if (!token) {
+		throw new CliError('You are not logged in. Run `canarymark login` first.');
+	}
+	return new ApiClient(url, token);
+}

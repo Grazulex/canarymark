@@ -1,0 +1,184 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { ApiClient, apiFromEnv } from '../src/core/api-client.js';
+import { writeToken } from '../src/core/credentials.js';
+import { CliError } from '../src/utils/errors.js';
+
+type Call = { url: string; init: RequestInit };
+
+function fakeFetch(status: number, body: unknown, calls: Call[] = []): typeof fetch {
+	return (async (url: string | URL | Request, init?: RequestInit) => {
+		calls.push({ url: String(url), init: init ?? {} });
+		return new Response(body === null ? null : JSON.stringify(body), {
+			status,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}) as typeof fetch;
+}
+
+describe('ApiClient', () => {
+	test('maps a 402 to a CliError with the API message', async () => {
+		const api = new ApiClient(
+			'https://x',
+			't',
+			fakeFetch(402, { error: { code: 'quota_exceeded', message: 'Quota' } })
+		);
+		await expect(api.ensureApp('a')).rejects.toThrow('Quota');
+		await expect(api.ensureApp('a')).rejects.toBeInstanceOf(CliError);
+	});
+
+	test('wraps a network failure without a stack trace', async () => {
+		const failing = (async () => {
+			throw new TypeError('fetch failed');
+		}) as typeof fetch;
+		const api = new ApiClient('https://x', 't', failing);
+		const error = await api.ensureApp('a').catch((e) => e);
+		expect(error).toBeInstanceOf(CliError);
+		expect(error.message).toContain('https://x');
+	});
+
+	test('falls back to a generic message on a non-JSON error body', async () => {
+		const fetchImpl = (async () => new Response('<html>', { status: 502 })) as typeof fetch;
+		const api = new ApiClient('https://x', 't', fetchImpl);
+		await expect(api.ensureApp('a')).rejects.toThrow('502');
+	});
+
+	test('sends the bearer token and the JSON body to /v1/apps', async () => {
+		const calls: Call[] = [];
+		const api = new ApiClient('https://x/', 'tok', fakeFetch(201, { id: 7, name: 'a' }, calls));
+		await expect(api.ensureApp('a')).resolves.toEqual({ id: 7, name: 'a' });
+		expect(calls[0].url).toBe('https://x/v1/apps');
+		expect(calls[0].init.method).toBe('POST');
+		expect(new Headers(calls[0].init.headers).get('Authorization')).toBe('Bearer tok');
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ name: 'a' });
+	});
+
+	test('creates lures and drops any aws lure from the response', async () => {
+		const calls: Call[] = [];
+		const body = {
+			batch_id: '3',
+			block: { header: 'h', footer: 'f' },
+			lures: [
+				{ id: 'a', type: 'dns', variables: [{ role: 'url', candidates: ['X'], value: 'v' }] },
+				{ id: 'b', type: 'aws', variables: [] },
+			],
+		};
+		const api = new ApiClient('https://x', 't', fakeFetch(201, body, calls));
+		const batch = await api.createLures(7, {
+			environment: 'local',
+			profile: 'laravel',
+			types: ['dns', 'http_key'],
+		});
+		expect(batch.lures.map((l) => l.id)).toEqual(['a']);
+		expect(calls[0].url).toBe('https://x/v1/apps/7/lures');
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({
+			environment: 'local',
+			profile: 'laravel',
+			types: ['dns', 'http_key'],
+		});
+	});
+
+	test('confirms a batch', async () => {
+		const calls: Call[] = [];
+		const api = new ApiClient('https://x', 't', fakeFetch(200, { presence: 'declared' }, calls));
+		const vars = { a: { url: 'DB_URL' } };
+		await expect(api.confirmLures(7, '3', vars)).resolves.toEqual({ presence: 'declared' });
+		expect(calls[0].url).toBe('https://x/v1/apps/7/lures/3/confirm');
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ variables: vars });
+	});
+
+	test('reads status with the environment as query, ignoring aws lures', async () => {
+		const calls: Call[] = [];
+		const body = {
+			presence: 'declared',
+			verified_at: null,
+			last_event_at: null,
+			lures: [
+				{ id: 'a', type: 'dns', state: 'active', variables: { url: 'X' } },
+				{ id: 'b', type: 'aws', state: 'active', variables: {} },
+			],
+		};
+		const api = new ApiClient('https://x', 't', fakeFetch(200, body, calls));
+		const status = await api.status(7, 'staging');
+		expect(status.lures).toHaveLength(1);
+		expect(calls[0].url).toBe('https://x/v1/apps/7/status?environment=staging');
+		expect(calls[0].init.method).toBe('GET');
+	});
+
+	test('creates an app token', async () => {
+		const calls: Call[] = [];
+		const body = { token: 'T', candidates: ['a'], hits_url: 'u', routes: ['/x'] };
+		const api = new ApiClient('https://x', 't', fakeFetch(201, body, calls));
+		await expect(api.createAppToken(7, 'production')).resolves.toEqual(body);
+		expect(calls[0].url).toBe('https://x/v1/apps/7/app-token');
+	});
+
+	test('revokes lures with a DELETE and tolerates 204', async () => {
+		const calls: Call[] = [];
+		const api = new ApiClient('https://x', 't', fakeFetch(204, null, calls));
+		await expect(api.revokeLures(7, 'local')).resolves.toBeUndefined();
+		expect(calls[0].url).toBe('https://x/v1/apps/7/environments/local/lures');
+		expect(calls[0].init.method).toBe('DELETE');
+	});
+
+	test('creates and reads a sensor test, ignoring the aws sensor', async () => {
+		const calls: Call[] = [];
+		const created = new ApiClient(
+			'https://x',
+			't',
+			fakeFetch(201, { id: 9, expires_at: 'z' }, calls)
+		);
+		await expect(created.createTest(7, 'local')).resolves.toEqual({ id: 9, expires_at: 'z' });
+		expect(calls[0].url).toBe('https://x/v1/apps/7/tests');
+
+		const body = {
+			sensors: { dns: { received_at: 'r', delay_seconds: 2 }, http: null, aws: null },
+		};
+		const read = new ApiClient('https://x', 't', fakeFetch(200, body, calls));
+		const result = await read.getTest(9);
+		expect(result.sensors).toEqual({ dns: { received_at: 'r', delay_seconds: 2 }, http: null });
+		expect(calls[1].url).toBe('https://x/v1/tests/9');
+	});
+});
+
+describe('apiFromEnv', () => {
+	let dir: string;
+	const saved = { xdg: process.env.XDG_CONFIG_HOME, url: process.env.CANARYMARK_API_URL };
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), 'canarymark-'));
+		process.env.XDG_CONFIG_HOME = dir;
+	});
+
+	afterEach(() => {
+		process.env.XDG_CONFIG_HOME = saved.xdg;
+		if (saved.url === undefined) {
+			// biome-ignore lint/performance/noDelete: assigning undefined would store the string "undefined"
+			delete process.env.CANARYMARK_API_URL;
+		} else {
+			process.env.CANARYMARK_API_URL = saved.url;
+		}
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('fails clearly when CANARYMARK_API_URL is missing', () => {
+		// biome-ignore lint/performance/noDelete: assigning undefined would store the string "undefined"
+		delete process.env.CANARYMARK_API_URL;
+		writeToken('t');
+		expect(() => apiFromEnv()).toThrow(CliError);
+		expect(() => apiFromEnv()).toThrow('CANARYMARK_API_URL');
+	});
+
+	test('fails clearly when there is no token', () => {
+		process.env.CANARYMARK_API_URL = 'https://x';
+		expect(() => apiFromEnv()).toThrow('login');
+	});
+
+	test('builds a client when both are present', () => {
+		process.env.CANARYMARK_API_URL = 'https://x';
+		writeToken('t');
+		expect(apiFromEnv()).toBeInstanceOf(ApiClient);
+	});
+});

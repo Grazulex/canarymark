@@ -1,0 +1,44 @@
+{
+	"name": "@grazulex/canarymark",
+	"version": "0.0.0",
+	"description": "Place decoy secrets in your .env files and get alerted when someone uses them",
+	"type": "module",
+	"main": "dist/cli.js",
+	"bin": {
+		"canarymark": "dist/cli.js"
+	},
+	"files": ["dist", "README.md", "LICENSE", "SECURITY.md"],
+	"scripts": {
+		"dev": "tsx src/cli.ts",
+		"build": "tsc",
+		"check": "biome check .",
+		"format": "biome format --write .",
+		"lint": "biome lint .",
+		"typecheck": "tsc --noEmit",
+		"test": "vitest",
+		"test:run": "vitest run",
+		"prepublishOnly": "npm run check && npm run typecheck && npm run test:run && npm run build"
+	},
+	"keywords": ["canary", "honeytoken", "security", "env", "cli"],
+	"author": "Grazulex",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Grazulex/canarymark.git"
+	},
+	"engines": {
+		"node": ">=20.0.0"
+	},
+	"dependencies": {
+		"@inquirer/prompts": "8.8.1",
+		"chalk": "6.0.1",
+		"commander": "15.1.0"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "1.9.4",
+		"@types/node": "22.20.7",
+		"tsx": "4.23.15",
+		"typescript": "7.0.2",
+		"vitest": "5.1.2"
+	}
+}
