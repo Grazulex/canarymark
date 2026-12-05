@@ -18,16 +18,12 @@ function assertName(label: string, value: string): void {
 }
 
 function routesSnippet(ctx: SnippetContext): Snippet {
-	const base = `${ctx.apiUrl.replace(/\/+$/, '')}/v1/apps/${ctx.appId}/hits`;
 	const paths = ROUTES.map((r) => phpString(r)).join(', ');
-	const content = `<?php
-
-use Illuminate\\Http\\Request;
-use Illuminate\\Support\\Facades\\Http;
-use Illuminate\\Support\\Facades\\Route;
-
-foreach ([${paths}] as $decoy) {
-    Route::any($decoy, function (Request $request) use ($decoy) {
+	// Appended to an existing routes/web.php: no opening tag and no `use` line, so it cannot clash
+	// with the file's own imports. GET (and HEAD) only: the CSRF check of the `web` group never
+	// answers 419 before the decoy.
+	const content = `foreach ([${paths}] as $decoy) {
+    \\Illuminate\\Support\\Facades\\Route::get($decoy, function (\\Illuminate\\Http\\Request $request) use ($decoy) {
         $ip = (string) $request->ip();
         $userAgent = $request->userAgent();
 
@@ -35,9 +31,9 @@ foreach ([${paths}] as $decoy) {
         dispatch(function () use ($decoy, $ip, $userAgent) {
             try {
                 sleep(1);
-                Http::withToken((string) config('services.${ctx.configKey}.token'))
+                \\Illuminate\\Support\\Facades\\Http::withToken((string) config('services.${ctx.configKey}.token'))
                     ->timeout(3)
-                    ->post(${phpString(base)}, [
+                    ->post(${phpString(ctx.hitsUrl)}, [
                         'route' => $decoy,
                         'ip' => $ip,
                         'user_agent' => $userAgent,
@@ -51,7 +47,7 @@ foreach ([${paths}] as $decoy) {
     });
 }
 `;
-	return { title: 'Decoy routes', path: 'routes/web.php', content };
+	return { title: 'Append to routes/web.php', path: 'routes/web.php', content };
 }
 
 function configSnippet(ctx: SnippetContext): Snippet {
@@ -89,6 +85,9 @@ export const laravel: Profile = {
 	snippets: (ctx) => {
 		assertName('config key', ctx.configKey);
 		assertName('environment variable name', ctx.envVariable);
+		if (/[\r\n]/.test(ctx.hitsUrl) || !/^https?:\/\//.test(ctx.hitsUrl)) {
+			throw new CliError('The CanaryMark API returned an invalid hits URL.');
+		}
 		return [routesSnippet(ctx), configSnippet(ctx), robotsSnippet()];
 	},
 };

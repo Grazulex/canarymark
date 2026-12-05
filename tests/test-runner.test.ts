@@ -274,6 +274,38 @@ describe('runTest', () => {
 		expect(deps.resolveDns).not.toHaveBeenCalled();
 	});
 
+	test.each([
+		['without decoys', 'APP_KEY=x\n'],
+		['missing', null],
+	])('a printed install whose project .env is %s asks for --env-file', async (_label, content) => {
+		const { deps } = setup();
+		saveInstall(join(dir, 'project'), {
+			appId: 7,
+			appName: 'shop',
+			environment: 'production',
+			written: false,
+			header: '# h',
+			footer: '# f',
+			lures: [
+				{
+					id: DNS_ID,
+					type: 'dns',
+					variables: { url: 'ARCHIVE_URL' },
+					fingerprints: { url: fingerprint(URL_DNS) },
+				},
+			],
+		});
+		if (content === null) {
+			rmSync(join(dir, 'project', '.env'));
+		} else {
+			writeFileSync(join(dir, 'project', '.env'), content);
+		}
+		await expect(runTest({ wait: false, environment: 'production' }, deps)).rejects.toThrow(
+			'--env-file <copy of the server .env>'
+		);
+		expect(deps.api.createTest).not.toHaveBeenCalled();
+	});
+
 	test('fails before any API call without install or lure values', async () => {
 		const { deps } = setup();
 		writeFileSync(join(dir, 'project', '.env'), 'APP_KEY=x\n');

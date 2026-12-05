@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,11 +10,18 @@ import type { SnippetContext } from '../src/profiles/types.js';
 import { CliError } from '../src/utils/errors.js';
 
 const CTX: SnippetContext = {
-	apiUrl: 'https://api.example.test',
-	appId: 12,
+	hitsUrl: 'https://hits.example.test/v1/apps/12/hits',
 	configKey: 'decoy_hits',
 	envVariable: 'DECOY_HITS_TOKEN',
 };
+
+let hasPhp = false;
+try {
+	execFileSync('php', ['-v'], { stdio: 'ignore' });
+	hasPhp = true;
+} catch {
+	// php is optional: the lint test is skipped without it
+}
 
 let dir: string;
 beforeEach(() => {
@@ -65,10 +73,38 @@ describe('profiles', () => {
 		expect(code).toContain('catch (\\Throwable');
 		expect(code).toContain('sleep(1)');
 		expect(code).toContain('afterResponse()');
-		expect(code).toContain('https://api.example.test/v1/apps/12/hits');
+		// The hits URL is the one the API returned, used as is.
+		expect(code).toContain("'https://hits.example.test/v1/apps/12/hits'");
 		expect(code).toContain("'/backup.sql'");
 		expect(code).toContain("'/.env.bak'");
 		expect(code).toContain("'/storage/dump.zip'");
+	});
+
+	test('routes snippet can be appended to routes/web.php', () => {
+		const [routes] = laravel.snippets?.(CTX) ?? [];
+		expect(routes?.title).toBe('Append to routes/web.php');
+		expect(routes?.path).toBe('routes/web.php');
+		expect(routes?.content).not.toContain('<?php');
+		expect(routes?.content).not.toMatch(/^\s*use\s/m);
+		expect(routes?.content).toContain('\\Illuminate\\Support\\Facades\\Route::get(');
+		expect(routes?.content).toContain('\\Illuminate\\Support\\Facades\\Http::withToken(');
+		expect(routes?.content).toContain('\\Illuminate\\Http\\Request $request');
+	});
+
+	test('decoy routes answer GET and HEAD only, never any verb', () => {
+		const [routes] = laravel.snippets?.(CTX) ?? [];
+		expect(routes?.content).not.toContain('Route::any');
+		expect(routes?.content).toContain('Route::get(');
+	});
+
+	test.skipIf(!hasPhp)('a default routes/web.php plus the snippet passes php -l', () => {
+		const [routes] = laravel.snippets?.(CTX) ?? [];
+		const file = join(dir, 'web.php');
+		writeFileSync(
+			file,
+			`<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/', function () {\n    return view('welcome');\n});\n\n${routes?.content}`
+		);
+		expect(execFileSync('php', ['-l', file], { encoding: 'utf8' })).toContain('No syntax errors');
 	});
 
 	test('services.php entry uses env() and names are validated', () => {

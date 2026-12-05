@@ -4,10 +4,16 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { ApiClient, Status } from '../src/core/api-client.js';
 import { removeBlock } from '../src/core/env-file.js';
-import { snippets } from '../src/core/snippets.js';
+import { TokenExistsError, snippets } from '../src/core/snippets.js';
 import { getInstall, saveInstall } from '../src/core/state.js';
 import { buildStatus } from '../src/core/status.js';
-import { uninstall } from '../src/core/uninstall.js';
+import {
+	BlockNotFoundError,
+	NoInstallError,
+	findRemoteInstall,
+	revokeRemote,
+	uninstall,
+} from '../src/core/uninstall.js';
 import { CliError } from '../src/utils/errors.js';
 
 const HEADER = '# Legacy archive settings';
@@ -200,7 +206,9 @@ describe('uninstall', () => {
 		seed(true);
 		writeFileSync(join(dir, '.env'), `${ENV}ARCHIVE_URL=x\n`);
 		const { api, calls } = revokeApi();
-		await expect(uninstall({ environment: 'local' }, { api, cwd: dir })).rejects.toThrow(CliError);
+		await expect(uninstall({ environment: 'local' }, { api, cwd: dir })).rejects.toBeInstanceOf(
+			BlockNotFoundError
+		);
 		expect(envFile()).toBe(`${ENV}ARCHIVE_URL=x\n`);
 		expect(exampleFile()).toBe(EXAMPLE_AFTER);
 		expect(calls).toHaveLength(0);
@@ -223,10 +231,118 @@ describe('uninstall', () => {
 		expect(getInstall(dir, 'local')).not.toBeNull();
 	});
 
-	test('uninstall without an install changes nothing', async () => {
+	test('uninstall without an install changes nothing and points to --app', async () => {
 		const { api, calls } = revokeApi();
-		await expect(uninstall({ environment: 'local' }, { api, cwd: dir })).rejects.toThrow(CliError);
+		const error = await uninstall({ environment: 'local' }, { api, cwd: dir }).catch((e) => e);
+		expect(error).toBeInstanceOf(NoInstallError);
+		expect(error.message).toContain('--app <name>');
 		expect(calls).toHaveLength(0);
+	});
+
+	test.each([
+		['header gone', `${ENV}ARCHIVE_URL=x\n`],
+		['footer gone', `${ENV}${HEADER}\nARCHIVE_URL=x\n`],
+	])(
+		'forced uninstall when the block is lost (%s): revokes, never touches .env',
+		async (_l, env) => {
+			seed(true);
+			writeFileSync(join(dir, '.env'), env);
+			const { api, calls } = revokeApi();
+			const r = await uninstall({ environment: 'local', force: true }, { api, cwd: dir });
+			expect(r.status).toBe('revoked_forgotten');
+			expect(envFile()).toBe(env);
+			expect(exampleFile()).toBe(EXAMPLE);
+			expect(calls).toEqual([[7, 'local']]);
+			expect(getInstall(dir, 'local')).toBeNull();
+		}
+	);
+
+	test('forced uninstall works without any .env and keeps filled example keys', async () => {
+		seed(true);
+		rmSync(join(dir, '.env'));
+		writeFileSync(join(dir, '.env.example'), `${EXAMPLE}ARCHIVE_URL=kept\nLEDGER_KEY=\n`);
+		const { api, calls } = revokeApi();
+		await uninstall({ environment: 'local', force: true }, { api, cwd: dir });
+		expect(exampleFile()).toBe(`${EXAMPLE}ARCHIVE_URL=kept\n`);
+		expect(calls).toHaveLength(1);
+		expect(getInstall(dir, 'local')).toBeNull();
+	});
+
+	test('forced uninstall keeps everything when the revoke fails', async () => {
+		seed(true);
+		writeFileSync(join(dir, '.env'), ENV);
+		const { api } = revokeApi(new CliError('boom'));
+		await expect(
+			uninstall({ environment: 'local', force: true }, { api, cwd: dir })
+		).rejects.toThrow('boom');
+		expect(envFile()).toBe(ENV);
+		expect(exampleFile()).toBe(EXAMPLE_AFTER);
+		expect(getInstall(dir, 'local')).not.toBeNull();
+	});
+
+	test('force does not change an uninstall whose block is present', async () => {
+		seed(true);
+		const { api } = revokeApi();
+		const r = await uninstall({ environment: 'local', force: true }, { api, cwd: dir });
+		expect(r.status).toBe('removed');
+		expect(envFile()).toBe(ENV);
+	});
+
+	test('uninstall refuses an --app that is not the installed app', async () => {
+		seed(true);
+		const { api, calls } = revokeApi();
+		await expect(
+			uninstall({ environment: 'local', app: 'other' }, { api, cwd: dir })
+		).rejects.toThrow(/"shop"/);
+		expect(calls).toHaveLength(0);
+		expect(envFile()).toBe(ENV + BLOCK);
+	});
+});
+
+describe('uninstall by app name (no local state)', () => {
+	function remoteApi(remote: Status) {
+		const calls: string[] = [];
+		const api: Pick<ApiClient, 'ensureApp' | 'status' | 'revokeLures'> = {
+			async ensureApp(name) {
+				calls.push(`ensureApp ${name}`);
+				return { id: 9, name };
+			},
+			async status(appId, environment) {
+				calls.push(`status ${appId} ${environment}`);
+				return remote;
+			},
+			async revokeLures(appId, environment) {
+				calls.push(`revoke ${appId} ${environment}`);
+			},
+		};
+		return { api, calls };
+	}
+
+	test('finds the active decoys of the app, then revokes them', async () => {
+		writeFileSync(join(dir, '.env'), ENV);
+		const { api, calls } = remoteApi(REMOTE);
+		const found = await findRemoteInstall({ app: 'shop', environment: 'local' }, { api });
+		expect(found).toEqual({ appId: 9, lures: 2 });
+		expect(calls).toEqual(['ensureApp shop', 'status 9 local']);
+		await revokeRemote({ appId: 9, environment: 'local' }, { api });
+		expect(calls).toEqual(['ensureApp shop', 'status 9 local', 'revoke 9 local']);
+		expect(envFile()).toBe(ENV);
+	});
+
+	test('refuses when the app has no active decoy there', async () => {
+		const { api, calls } = remoteApi({ ...REMOTE, presence: 'absent', lures: [] });
+		await expect(
+			findRemoteInstall({ app: 'shop', environment: 'production' }, { api })
+		).rejects.toThrow(/No active decoys/);
+		expect(calls).toEqual(['ensureApp shop', 'status 9 production']);
+	});
+
+	test('refuses an empty app name before any call', async () => {
+		const { api, calls } = remoteApi(REMOTE);
+		await expect(findRemoteInstall({ app: '  ', environment: 'local' }, { api })).rejects.toThrow(
+			CliError
+		);
+		expect(calls).toEqual([]);
 	});
 });
 
@@ -239,14 +355,16 @@ function tokenApi(over: Partial<{ candidates: string[]; token: string }> = {}) {
 			return {
 				token: over.token ?? TOKEN,
 				candidates: over.candidates ?? ['SYNC_TOKEN', 'MIRROR_TOKEN', 'RELAY_TOKEN'],
-				hits_url: 'https://api.example.test/v1/apps/7/hits',
+				hits_url: 'https://hits.example.test/v1/apps/7/hits',
 				routes: ['/backup.sql'],
 			};
 		},
 	};
 	return { api, calls };
 }
-const SNIP = { apiUrl: 'https://api.example.test' };
+const laravelProject = () =>
+	writeFileSync(join(dir, 'composer.json'), '{"require":{"laravel/framework":"^11.0"}}');
+const SNIP = {};
 
 describe('snippets', () => {
 	test('snippets adds the token to the local block', async () => {
@@ -279,14 +397,100 @@ describe('snippets', () => {
 		expect(exampleFile()).toBe(EXAMPLE);
 	});
 
-	test('snippets run twice replaces the token line', async () => {
+	test('snippets run twice refuses before replacing the token', async () => {
+		seed(true);
+		const { api } = tokenApi();
+		await snippets({ environment: 'local' }, { api, cwd: dir, ...SNIP });
+		const before = envFile();
+		const second = tokenApi({ token: 'SecondTokenValue' });
+		const error = await snippets(
+			{ environment: 'local' },
+			{ api: second.api, cwd: dir, ...SNIP }
+		).catch((e) => e);
+		expect(error).toBeInstanceOf(TokenExistsError);
+		expect(error).toBeInstanceOf(CliError);
+		expect(second.calls).toHaveLength(0);
+		expect(envFile()).toBe(before);
+	});
+
+	test('snippets with replaceToken replaces the token line', async () => {
 		seed(true);
 		const { api } = tokenApi();
 		await snippets({ environment: 'local' }, { api, cwd: dir, ...SNIP });
 		const second = tokenApi({ token: 'SecondTokenValue' });
-		await snippets({ environment: 'local' }, { api: second.api, cwd: dir, ...SNIP });
+		await snippets(
+			{ environment: 'local', replaceToken: true },
+			{ api: second.api, cwd: dir, ...SNIP }
+		);
+		expect(second.calls).toHaveLength(1);
 		expect(envFile().match(/SYNC_TOKEN=/g)).toHaveLength(1);
 		expect(envFile()).toContain('SYNC_TOKEN=SecondTokenValue\n');
+	});
+
+	test('a printed environment records the token issue, never its value', async () => {
+		seed(false, 'production');
+		const { api } = tokenApi();
+		await snippets({ environment: 'production' }, { api, cwd: dir, ...SNIP });
+		const state = getInstall(dir, 'production');
+		expect(state?.tokenVariable).toBe('SYNC_TOKEN');
+		expect(typeof state?.tokenIssuedAt).toBe('string');
+		expect(state?.hitsUrl).toBe('https://hits.example.test/v1/apps/7/hits');
+		expect(readFileSync(join(config, 'canarymark', 'state.json'), 'utf8')).not.toContain(TOKEN);
+
+		const second = tokenApi({ token: 'SecondTokenValue' });
+		await expect(
+			snippets({ environment: 'production' }, { api: second.api, cwd: dir, ...SNIP })
+		).rejects.toBeInstanceOf(TokenExistsError);
+		expect(second.calls).toHaveLength(0);
+
+		// Replacing keeps the same name, so the line on the server is replaced, not duplicated.
+		const third = tokenApi({ token: 'ThirdTokenValue', candidates: ['OTHER_TOKEN'] });
+		const r = await snippets(
+			{ environment: 'production', replaceToken: true },
+			{ api: third.api, cwd: dir, ...SNIP }
+		);
+		expect(r.line).toBe('SYNC_TOKEN=ThirdTokenValue');
+	});
+
+	test('snippets --print-only creates no token and writes nothing', async () => {
+		seed(true);
+		laravelProject();
+		const { api } = tokenApi();
+		await snippets({ environment: 'local' }, { api, cwd: dir, ...SNIP });
+		const env = envFile();
+		const example = exampleFile();
+		const state = readFileSync(join(config, 'canarymark', 'state.json'), 'utf8');
+
+		const again = tokenApi({ token: 'SecondTokenValue' });
+		const r = await snippets(
+			{ environment: 'local', printOnly: true },
+			{ api: again.api, cwd: dir, ...SNIP }
+		);
+		expect(again.calls).toHaveLength(0);
+		expect(r.written).toBe(false);
+		expect(r.line).toBe('SYNC_TOKEN=<your current app token>');
+		expect(r.line).not.toContain(TOKEN);
+		expect(r.snippets[0]?.content).toContain('https://hits.example.test/v1/apps/7/hits');
+		expect(envFile()).toBe(env);
+		expect(exampleFile()).toBe(example);
+		expect(readFileSync(join(config, 'canarymark', 'state.json'), 'utf8')).toBe(state);
+	});
+
+	test('snippets --print-only before any token explains and calls nothing', async () => {
+		seed(true);
+		const { api, calls } = tokenApi();
+		await expect(
+			snippets({ environment: 'local', printOnly: true }, { api, cwd: dir, ...SNIP })
+		).rejects.toThrow(/without --print-only/);
+		expect(calls).toHaveLength(0);
+	});
+
+	test('the routes snippet uses the hits URL returned by the API', async () => {
+		seed(true);
+		laravelProject();
+		const { api } = tokenApi();
+		const r = await snippets({ environment: 'local' }, { api, cwd: dir });
+		expect(r.snippets[0]?.content).toContain("'https://hits.example.test/v1/apps/7/hits'");
 	});
 
 	test('snippets skips a candidate already defined in .env', async () => {

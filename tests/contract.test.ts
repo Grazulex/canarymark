@@ -8,7 +8,7 @@ import { install } from '../src/core/install.js';
 import { snippets } from '../src/core/snippets.js';
 import { buildStatus } from '../src/core/status.js';
 import { runTest } from '../src/core/test-runner.js';
-import { uninstall } from '../src/core/uninstall.js';
+import { findRemoteInstall, revokeRemote, uninstall } from '../src/core/uninstall.js';
 
 const MARKER = 'REAL_SECRET_DO_NOT_SEND_7f3a';
 
@@ -208,6 +208,33 @@ function fakeApi() {
 	return { calls, api: new ApiClient('https://api.example.test', 'cm_login_token', fetchImpl) };
 }
 
+/** Every call goes to an allowed route, with allowed fields only, and carries no secret. */
+function checkCalls(calls: Call[]): void {
+	for (const call of calls) {
+		const allowed = ALLOWED[call.key];
+		expect(allowed, `unexpected API call: ${call.key}`).toBeDefined();
+		expect(call.url).not.toContain(MARKER);
+		const queryKeys = [...new URL(call.url).searchParams.keys()];
+		for (const key of queryKeys) {
+			expect(ALLOWED_QUERY[call.key] ?? [], `${call.key} sent query key "${key}"`).toContain(key);
+		}
+		for (const name of ENV_ONLY_NAMES) {
+			expect(call.url).not.toContain(name);
+			expect(call.body ?? '').not.toContain(name);
+		}
+		expect(JSON.stringify(call.headers)).not.toContain(MARKER);
+		if (call.body === undefined) {
+			expect(allowed, `${call.key} should carry a body`).toEqual([]);
+			continue;
+		}
+		expect(call.body).not.toContain(MARKER);
+		const fields = Object.keys(JSON.parse(call.body) as Record<string, unknown>);
+		for (const field of fields) {
+			expect(allowed, `${call.key} sent unexpected field "${field}"`).toContain(field);
+		}
+	}
+}
+
 const baseOpts = {
 	app: 'shop',
 	types: ['dns', 'http_key'] as ('dns' | 'http_key')[],
@@ -225,14 +252,11 @@ describe('the no-secrets contract', () => {
 		await install({ ...baseOpts, environment: 'production', print: true }, { api, cwd: project });
 		await buildStatus({ environment: 'local' }, { api, cwd: project });
 		await buildStatus({ environment: 'production' }, { api, cwd: project });
-		await snippets(
-			{ environment: 'local' },
-			{ api, cwd: project, apiUrl: 'https://api.example.test' }
-		);
-		await snippets(
-			{ environment: 'production' },
-			{ api, cwd: project, apiUrl: 'https://api.example.test' }
-		);
+		await snippets({ environment: 'local' }, { api, cwd: project });
+		await snippets({ environment: 'production' }, { api, cwd: project });
+		// Re-issuing (after confirmation) and --print-only stay inside the same contract.
+		await snippets({ environment: 'local', replaceToken: true }, { api, cwd: project });
+		await snippets({ environment: 'production', printOnly: true }, { api, cwd: project });
 		await runTest(
 			{ wait: false },
 			{ api, cwd: project, resolveDns: async () => [], fetch: async () => new Response('ok') }
@@ -254,29 +278,7 @@ describe('the no-secrets contract', () => {
 		for (const key of Object.keys(ALLOWED)) {
 			expect(seen, `route never exercised: ${key}`).toContain(key);
 		}
-		for (const call of calls) {
-			const allowed = ALLOWED[call.key];
-			expect(allowed, `unexpected API call: ${call.key}`).toBeDefined();
-			expect(call.url).not.toContain(MARKER);
-			const queryKeys = [...new URL(call.url).searchParams.keys()];
-			for (const key of queryKeys) {
-				expect(ALLOWED_QUERY[call.key] ?? [], `${call.key} sent query key "${key}"`).toContain(key);
-			}
-			for (const name of ENV_ONLY_NAMES) {
-				expect(call.url).not.toContain(name);
-				expect(call.body ?? '').not.toContain(name);
-			}
-			expect(JSON.stringify(call.headers)).not.toContain(MARKER);
-			if (call.body === undefined) {
-				expect(allowed, `${call.key} should carry a body`).toEqual([]);
-				continue;
-			}
-			expect(call.body).not.toContain(MARKER);
-			const fields = Object.keys(JSON.parse(call.body) as Record<string, unknown>);
-			for (const field of fields) {
-				expect(allowed, `${call.key} sent unexpected field "${field}"`).toContain(field);
-			}
-		}
+		checkCalls(calls);
 
 		// Confirm carries variable names only, never the values of the lures.
 		const confirms = calls.filter((c) => c.key.endsWith('/confirm'));
@@ -303,6 +305,30 @@ describe('the no-secrets contract', () => {
 				expect(content).not.toContain(value);
 			}
 		}
+	});
+
+	test('the recovery paths of uninstall stay inside the contract', async () => {
+		writeEnv();
+		const { api, calls } = fakeApi();
+		await install({ ...baseOpts, environment: 'local' }, { api, cwd: project });
+		// The block is lost: the .env is back to the real secrets only.
+		writeEnv();
+		const before = calls.length;
+		await uninstall({ environment: 'local', force: true }, { api, cwd: project });
+		// The state is lost too: revoke by app name.
+		const found = await findRemoteInstall({ app: 'shop', environment: 'local' }, { api });
+		await revokeRemote({ appId: found.appId, environment: 'local' }, { api });
+
+		const recovery = calls.slice(before);
+		expect(recovery.map((c) => c.key)).toEqual([
+			'DELETE /v1/apps/:id/environments/:env/lures',
+			'POST /v1/apps',
+			'GET /v1/apps/:id/status',
+			'DELETE /v1/apps/:id/environments/:env/lures',
+		]);
+		expect(JSON.parse(recovery[1]?.body as string)).toEqual({ name: 'shop' });
+		checkCalls(calls);
+		expect(readFileSync(join(project, '.env'), 'utf8')).toContain(`QUOTED="${MARKER}"`);
 	});
 
 	test('sensors only receive lure values', async () => {

@@ -26,17 +26,18 @@ export async function status(flags: EnvFlag): Promise<void> {
 		const names = lure.variables.length > 0 ? ` (${lure.variables.join(', ')})` : '';
 		console.log(`- ${lure.type}: ${lure.state}${names}`);
 	}
+	// A broken install exits non-zero, so a script or CI job notices it.
 	if (report.block === 'missing') {
-		console.error(
-			chalk.red(
-				'The decoy block is gone from your .env. Run `canarymark uninstall`, then init again.'
-			)
+		throw new CliError(
+			'The decoy block is gone from your .env. Run `canarymark uninstall`: it offers to revoke the decoys and forget this install without touching .env. Then run `canarymark init` again.'
 		);
-	} else if (report.missingVariables.length > 0) {
-		console.error(
-			chalk.yellow(`Missing from the block in your .env: ${report.missingVariables.join(', ')}.`)
+	}
+	if (report.missingVariables.length > 0) {
+		throw new CliError(
+			`Missing from the block in your .env: ${report.missingVariables.join(', ')}. Put them back, or run \`canarymark uninstall\` then \`canarymark init\` again.`
 		);
-	} else if (report.block === 'not_local') {
+	}
+	if (report.block === 'not_local') {
 		console.error(chalk.dim('The block was printed, not written: it cannot be checked from here.'));
 	}
 }

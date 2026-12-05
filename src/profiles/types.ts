@@ -7,8 +7,8 @@ export type Snippet = {
 
 /** Everything a snippet needs; names come from the API response, never from the profile. */
 export type SnippetContext = {
-	apiUrl: string;
-	appId: number;
+	/** Where the app reports a hit: `hits_url` exactly as the API returned it. */
+	hitsUrl: string;
 	/** Key under `services` in config/services.php. */
 	configKey: string;
 	/** Environment variable holding the app token. */

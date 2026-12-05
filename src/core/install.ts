@@ -84,7 +84,7 @@ function chooseNames(
 			const name = pickName(variable.candidates, used);
 			if (name === null) {
 				throw new CliError(
-					`Every name proposed for a variable is already used in your .env (${variable.candidates.join(', ')}). Nothing was written.`
+					`Every name proposed for a variable is already used in your .env or .env.example (${variable.candidates.join(', ')}). Nothing was written.`
 				);
 			}
 			assertSingleLine('variable name', name);
@@ -152,7 +152,13 @@ export async function install(opts: InstallOptions, deps: InstallDeps): Promise<
 	const write = opts.environment === 'local' && !opts.print;
 	const warnings: string[] = [];
 	// Read first: a corrupt state.json must fail before any lure is created.
-	const existing = getInstall(project, opts.environment);
+	// Any previous install of this project and environment, written or printed, still has live
+	// lures on the API: overwriting its state would leave them unrevokable from here.
+	if (getInstall(project, opts.environment) !== null) {
+		throw new CliError(
+			`CanaryMark is already installed for ${opts.environment} in ${project}. Run \`canarymark uninstall --env ${opts.environment}\` first.`
+		);
+	}
 
 	let original: string | null = null;
 	if (write) {
@@ -167,11 +173,6 @@ export async function install(opts: InstallOptions, deps: InstallDeps): Promise<
 			);
 		}
 		original = readFileSync(envPath, 'utf8');
-		if (existing?.written && hasLine(original, existing.header)) {
-			throw new CliError(
-				`Lures are already installed in ${profile.targets.env}. Run \`canarymark uninstall\` first.`
-			);
-		}
 	}
 	if (profile.configCachePath && existsSync(join(project, profile.configCachePath))) {
 		warnings.push(
@@ -186,10 +187,19 @@ export async function install(opts: InstallOptions, deps: InstallDeps): Promise<
 		types,
 	});
 
-	const { names, entries } = chooseNames(
-		batch,
-		original === null ? new Set() : definedNames(original)
-	);
+	// A name already in .env.example is taken too: uninstall would otherwise remove its empty key.
+	const taken = new Set<string>();
+	if (original !== null) {
+		for (const name of definedNames(original)) {
+			taken.add(name);
+		}
+		if (existsSync(examplePath)) {
+			for (const name of definedNames(readFileSync(examplePath, 'utf8'))) {
+				taken.add(name);
+			}
+		}
+	}
+	const { names, entries } = chooseNames(batch, taken);
 
 	let printed: string | undefined;
 	let exampleOriginal: string | null = null;

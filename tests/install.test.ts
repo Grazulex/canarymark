@@ -274,20 +274,48 @@ describe('install', () => {
 		expect(totalCalls(calls)).toBe(0);
 	});
 
-	test('a stale state whose header is gone does not block', async () => {
-		saveInstall(realpathSync(dir), {
-			appId: 7,
-			appName: 'shop',
-			environment: 'local',
-			written: true,
-			header: '# Old header',
-			footer: '# Old footer',
-			lures: [],
+	test.each([
+		['local', true],
+		['local', false],
+		['production', false],
+	] as const)(
+		'refuses whenever a state exists for %s (written: %s) and points to uninstall',
+		async (environment, written) => {
+			// Even when the header is gone from .env: the old lures are still live on the API.
+			saveInstall(realpathSync(dir), {
+				appId: 7,
+				appName: 'shop',
+				environment,
+				written,
+				header: '# Old header',
+				footer: '# Old footer',
+				lures: [],
+			});
+			const before = snapshot(dir);
+			const { api, calls } = fakeApi();
+			const error = await install(
+				{ ...OPTS, environment, print: !written },
+				{ api, cwd: dir }
+			).catch((e) => e);
+			expect(error).toBeInstanceOf(CliError);
+			expect(error.message).toContain('canarymark uninstall');
+			expect(totalCalls(calls)).toBe(0);
+			expect(snapshot(dir)).toEqual(before);
+			expect(getInstall(realpathSync(dir), environment)?.header).toBe('# Old header');
+		}
+	);
+
+	test('a name present in .env.example counts as taken', async () => {
+		writeFileSync(join(dir, '.env.example'), `${EXAMPLE}ARCHIVE_URL=\nLEDGER_KEY=default\n`);
+		const { api, calls } = fakeApi();
+		await install(OPTS, { api, cwd: dir });
+		expect(calls.confirmLures[0]?.variables).toEqual({
+			l1: { url: 'ARCHIVE_ENDPOINT' },
+			l2: { url: 'LEDGER_URL', key: 'LEDGER_TOKEN' },
 		});
-		const { api } = fakeApi();
-		const r = await install(OPTS, { api, cwd: dir });
-		expect(r.status).toBe('written');
-		expect(getInstall(realpathSync(dir), 'local')?.header).toBe(HEADER);
+		expect(exampleFile()).toBe(
+			`${EXAMPLE}ARCHIVE_URL=\nLEDGER_KEY=default\nARCHIVE_ENDPOINT=\nLEDGER_URL=\nLEDGER_TOKEN=\n`
+		);
 	});
 
 	test('warns when the laravel config is cached', async () => {

@@ -1,5 +1,4 @@
 import { basename } from 'node:path';
-import { checkbox, confirm, input, select } from '@inquirer/prompts';
 import chalk from 'chalk';
 import type { EnvironmentType, LureType } from '../core/api-client.js';
 import { apiFromEnv } from '../core/api-client.js';
@@ -12,6 +11,7 @@ import {
 } from '../core/install.js';
 import { detectProfile } from '../profiles/index.js';
 import { CliError } from '../utils/errors.js';
+import { checkbox, confirm, input, select } from '../utils/prompts.js';
 
 export type InitFlags = {
 	env?: string;
@@ -51,7 +51,7 @@ function parseFormat(raw: string): InstallOptions['format'] {
 	return raw as InstallOptions['format'];
 }
 
-function pasteHint(
+export function pasteHint(
 	environment: EnvironmentType,
 	host: InstallOptions['productionHost'],
 	laravel: boolean
@@ -59,15 +59,17 @@ function pasteHint(
 	if (environment === 'local') {
 		return ['Paste this block at the end of your .env.'];
 	}
+	// The CLI never sees the server .env: it could not avoid the names already used there.
+	const check = `Before pasting, check that none of the printed variable names already exists in the ${environment} .env.`;
 	if (environment !== 'production') {
-		return [`Add these variables to your ${environment} environment by hand.`];
+		return [`Add these variables to your ${environment} environment by hand.`, check];
 	}
 	const where = {
 		forge: 'Paste it by hand in the Environment panel of the site on Forge or Ploi.',
 		containers: 'Add these variables by hand to the secrets of your containers or your CI.',
 		other: 'Paste it by hand at the end of the .env on your production server.',
 	}[host];
-	const lines = [where, 'Never install this CLI on a server.'];
+	const lines = [where, check, 'Never install this CLI on a server.'];
 	if (laravel) {
 		lines.push('If the configuration is cached there, run `php artisan config:cache` again.');
 	}

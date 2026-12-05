@@ -100,8 +100,13 @@ export async function runTest(opts: TestOptions, deps: TestRunnerDeps): Promise<
 	}
 
 	const envPath = opts.envFile ?? join(project, detectProfile(project).targets.env);
+	// A printed block lives on the server: without --env-file, the project .env rarely has it.
+	const envFileHint =
+		!state.written && opts.envFile === undefined
+			? ` This ${environment} block was printed, not written here: pass --env-file <copy of the server .env>.`
+			: '';
 	if (!existsSync(envPath)) {
-		throw new CliError(`${envPath} does not exist.`);
+		throw new CliError(`${envPath} does not exist.${envFileHint}`);
 	}
 	const content = readFileSync(envPath, 'utf8');
 
@@ -143,7 +148,7 @@ export async function runTest(opts: TestOptions, deps: TestRunnerDeps): Promise<
 	});
 	if (usable.length === 0) {
 		throw new CliError(
-			`None of the installed decoys is present in ${envPath} (${wantedNames.join(', ')}). Nothing was sent. Is the decoy block there?`
+			`None of the installed decoys is present in ${envPath} (${wantedNames.join(', ')}). Nothing was sent. Is the decoy block there?${envFileHint}`
 		);
 	}
 	const lureValue = (lure: (typeof usable)[number] | undefined, role: string) =>

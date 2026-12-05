@@ -20,6 +20,9 @@ export async function test(flags: TestFlags): Promise<void> {
 		console.error(chalk.yellow(warning));
 	}
 	if (!wait) {
+		if (!report.ok) {
+			throw new CliError('At least one decoy was skipped: its sensor was not triggered.');
+		}
 		console.log('Decoys triggered. Check the result with your alerts or `canarymark status`.');
 		return;
 	}

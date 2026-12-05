@@ -21,6 +21,10 @@ export type InstallState = {
 	footer: string;
 	/** Name (never the value) of the app-token variable added by `snippets`, if any. */
 	tokenVariable?: string;
+	/** When `snippets` last issued the app token (never the token itself). */
+	tokenIssuedAt?: string;
+	/** Where the app reports decoy-route hits, as the API returned it with the token. */
+	hitsUrl?: string;
 	lures: {
 		id: string;
 		type: LureKind;
