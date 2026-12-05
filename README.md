@@ -41,11 +41,34 @@ canarymark init             # choose the environment and the decoy types, then w
 canarymark status           # is the block in place, verified, last event
 canarymark test             # trigger the decoys and wait for the sensors (--no-wait to skip)
 canarymark snippets         # app token and optional code that reports hits on decoy routes
+canarymark snippets --print-only  # print the snippets again without creating a new token
 canarymark uninstall        # remove the block and revoke the decoys
+canarymark uninstall --app <name>  # revoke by app name when the local state is lost
+canarymark --version
 ```
 
 Every command except `login` and `logout` takes `--env local|ci|staging|production` (`init` asks for
 it when omitted). Decoy types: `dns` and `http_key`.
+
+`status` and `test` exit with a non-zero code when something is wrong (block or variable missing,
+decoy skipped), so they can run in a script. A command that would need to ask a question fails
+cleanly when there is no terminal to ask it in.
+
+`init` refuses when an install already exists for the project and environment, written or printed:
+run `uninstall` first. `snippets` asks before replacing an existing app token, because the API
+replaces it and the token already on your server stops working; `--print-only` prints the snippets
+again with a placeholder instead of the token. For a printed install, run `test` with
+`--env-file <copy of the server .env>`.
+
+### When the block or the local state is lost
+
+- **Block deleted or damaged in `.env`**: `canarymark uninstall` says so and asks whether to revoke
+  the decoys anyway and forget the install. Your `.env` is not touched; only the empty keys the CLI
+  added to `.env.example` are removed.
+- **No local state** (`state.json` deleted, or the project moved to another folder):
+  `canarymark uninstall --env <environment> --app <name>` looks the app up by name, shows how many
+  decoys are active, and revokes them after confirmation. No file is touched. The lookup uses the
+  API's find-or-create route: a misspelt name creates an empty app.
 
 The token is stored in `~/.config/canarymark/credentials` (mode 0600, `XDG_CONFIG_HOME` respected).
 
@@ -62,13 +85,17 @@ variable name or value taken from it. Any field that is not in this table is for
 | `test` | App id, environment, then only calls to the sensors that carry **the decoy values** |
 | `snippets` | App id, environment |
 | `uninstall` | App id, environment |
+| `uninstall --app` (no local state) | App name, then app id and environment |
 
 The variable names sent by `init` are the ones the API itself proposed. Choosing among them is done
 locally, so your list of variables never leaves your machine.
 
 Kept on your machine, in `~/.config/canarymark/` (mode 0600): the API token, and `state.json`, which
-holds app ids, header and footer lines of the block, variable names and decoy ids. It never holds a
-decoy value.
+holds app ids, header and footer lines of the block, variable names, decoy ids, and the SHA-256
+fingerprint of each decoy value. `test` uses those fingerprints to refuse any value that is not the
+decoy it installed, so a real secret under the same name is never sent. For the app token it keeps
+the variable name, the date it was issued and the hits URL, never the token. It never holds a decoy
+value.
 
 ## Environments
 
@@ -88,6 +115,16 @@ alerts), and an attacker who reaches the server would know which variables to av
    sees the new variables.
 
 The production install stays "declared" until it is verified: the CLI cannot read the server.
+Before pasting, check that none of the printed variable names already exists in the server's
+`.env`: the CLI cannot see it, so it cannot avoid those names for you.
+
+### Decoy routes (Laravel)
+
+`canarymark snippets` prints code to append to `routes/web.php` (fully qualified names, no `<?php`
+and no `use` line, so it pastes safely after the existing ones), an entry for `config/services.php`
+and lines for `robots.txt`. The decoy routes answer `GET` and `HEAD` only, so the CSRF check of the
+`web` group never answers first. Some hosts block a path before Laravel sees it: for example the
+nginx rules that Forge installs deny dotfiles, so `/.env.bak` never reaches the app there.
 
 ## Releasing
 
