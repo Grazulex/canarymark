@@ -5,6 +5,7 @@ import { login } from './commands/login.js';
 import { logout } from './commands/logout.js';
 import { snippets } from './commands/snippets.js';
 import { status } from './commands/status.js';
+import { test } from './commands/test.js';
 import { uninstall } from './commands/uninstall.js';
 import { CliError } from './utils/errors.js';
 
@@ -31,6 +32,14 @@ program
 	.option('--print', 'print the block instead of writing .env')
 	.option('--format <format>', 'printed format: dotenv, json or yaml', 'dotenv')
 	.action(init);
+
+program
+	.command('test')
+	.description('Trigger the installed decoys and wait until the sensors report them')
+	.option('--env <environment>', 'local, ci, staging or production', 'local')
+	.option('--env-file <path>', 'read the decoys from this file instead of the project .env')
+	.option('--no-wait', 'return right after triggering')
+	.action(test);
 
 for (const [name, description, action] of [
 	['status', 'Show whether the decoys are in place and verified', status],
