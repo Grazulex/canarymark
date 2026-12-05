@@ -167,11 +167,16 @@ async function errorMessage(response: Response): Promise<string> {
 	return `The CanaryMark API answered with an unexpected error (HTTP ${response.status}).`;
 }
 
-export function apiFromEnv(): ApiClient {
+export function apiUrlFromEnv(): string {
 	const url = process.env.CANARYMARK_API_URL;
 	if (!url) {
 		throw new CliError('CANARYMARK_API_URL is not set. Set it to the URL of your CanaryMark API.');
 	}
+	return url;
+}
+
+export function apiFromEnv(): ApiClient {
+	const url = apiUrlFromEnv();
 	const token = readToken();
 	if (!token) {
 		throw new CliError('You are not logged in. Run `canarymark login` first.');

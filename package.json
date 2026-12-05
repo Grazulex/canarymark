@@ -7,7 +7,7 @@
 	"bin": {
 		"canarymark": "dist/cli.js"
 	},
-	"files": ["dist", "README.md", "LICENSE", "SECURITY.md"],
+	"files": ["dist", "README.md", "LICENSE", "CHANGELOG.md"],
 	"scripts": {
 		"dev": "tsx src/cli.ts",
 		"build": "tsc",
