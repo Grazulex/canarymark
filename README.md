@@ -9,6 +9,8 @@ uses them.
 
 ## Install
 
+Requires Node.js 22.12 or later.
+
 ```sh
 npm install -g @grazulex/canarymark
 ```
