@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { detectProfile } from '../profiles/index.js';
 import { CliError } from '../utils/errors.js';
 import type { ApiClient, EnvironmentType, Presence } from './api-client.js';
-import { definedNames } from './env-file.js';
+import { definedNames, findBlock } from './env-file.js';
 import { getInstall } from './state.js';
 
 export type StatusReport = {
@@ -36,8 +36,7 @@ export async function buildStatus(
 	if (state.written) {
 		const envPath = join(project, detectProfile(project).targets.env);
 		const content = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';
-		const lines = content.split(/\r?\n/);
-		block = lines.includes(state.header) ? 'present' : 'missing';
+		block = findBlock(content, state.header, state.footer) === null ? 'missing' : 'present';
 		if (block === 'present') {
 			const defined = definedNames(content);
 			for (const name of [...names.values()].flat()) {

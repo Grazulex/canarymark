@@ -63,8 +63,26 @@ export function appendBlock(content: string, block: EnvBlock): string {
 	return content + eol + body;
 }
 
-export function removeBlock(content: string, header: string, footer: string): string | null {
-	const lines: { text: string; start: number; end: number; terminated: boolean }[] = [];
+export interface BlockLine {
+	text: string;
+	start: number;
+	end: number;
+	terminated: boolean;
+}
+
+export interface BlockRange {
+	lines: BlockLine[];
+	/** Index of the header line and of the footer line in `lines`. */
+	first: number;
+	last: number;
+}
+
+/**
+ * Locates the block: the header must appear exactly once and be followed by the footer.
+ * Returns null otherwise. Shared by status, uninstall and snippets.
+ */
+export function findBlock(content: string, header: string, footer: string): BlockRange | null {
+	const lines: BlockLine[] = [];
 	let pos = 0;
 	while (pos <= content.length) {
 		const nl = content.indexOf('\n', pos);
@@ -88,13 +106,18 @@ export function removeBlock(content: string, header: string, footer: string): st
 	}
 	const first = headerAt[0] as number;
 	const last = lines.findIndex((line, i) => i > first && line.text === footer);
-	if (last === -1) {
+	return last === -1 ? null : { lines, first, last };
+}
+
+export function removeBlock(content: string, header: string, footer: string): string | null {
+	const block = findBlock(content, header, footer);
+	if (block === null) {
 		return null;
 	}
-
-	let start = (lines[first] as { start: number }).start;
-	const end = (lines[last] as { end: number }).end;
-	if (!(lines[last] as { terminated: boolean }).terminated && start > 0) {
+	const { lines, first, last } = block;
+	let start = (lines[first] as BlockLine).start;
+	const end = (lines[last] as BlockLine).end;
+	if (!(lines[last] as BlockLine).terminated && start > 0) {
 		start -= content[start - 2] === '\r' ? 2 : 1;
 	}
 	return content.slice(0, start) + content.slice(end);
@@ -112,28 +135,22 @@ export function setInBlock(
 	name: string,
 	value: string
 ): string | null {
+	const block = findBlock(content, header, footer);
+	if (block === null) {
+		return null;
+	}
 	const eol = lineEnding(content);
-	const chunks = content.split(/(?<=\n)/);
-	const text = (chunk: string) => chunk.replace(/\r?\n$/, '');
-	const headerAt = chunks.flatMap((c, i) => (text(c) === header ? [i] : []));
-	if (headerAt.length !== 1) {
-		return null;
-	}
-	const first = headerAt[0] as number;
-	const last = chunks.findIndex((c, i) => i > first && text(c) === footer);
-	if (last === -1) {
-		return null;
-	}
+	const { lines, first, last } = block;
 	for (let i = first + 1; i < last; i++) {
-		const match = ASSIGNMENT.exec(text(chunks[i] as string));
+		const line = lines[i] as BlockLine;
+		const match = ASSIGNMENT.exec(line.text);
 		if (match?.[1] === name) {
-			const ending = (chunks[i] as string).slice(text(chunks[i] as string).length);
-			chunks[i] = `${name}=${value}${ending}`;
-			return chunks.join('');
+			const ending = content.slice(line.start + line.text.length, line.end);
+			return `${content.slice(0, line.start)}${name}=${value}${ending}${content.slice(line.end)}`;
 		}
 	}
-	chunks.splice(last, 0, `${name}=${value}${eol}`);
-	return chunks.join('');
+	const at = (lines[last] as BlockLine).start;
+	return `${content.slice(0, at)}${name}=${value}${eol}${content.slice(at)}`;
 }
 
 export function appendEmptyKeys(content: string, names: string[]): string {

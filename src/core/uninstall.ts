@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { detectProfile } from '../profiles/index.js';
 import { CliError } from '../utils/errors.js';
 import type { ApiClient, EnvironmentType } from './api-client.js';
-import { removeBlock, removeKeys, writeAtomic } from './env-file.js';
+import { findBlock, removeBlock, removeKeys, writeAtomic } from './env-file.js';
 import { deleteInstall, getInstall } from './state.js';
 
 export type UninstallDeps = {
@@ -53,17 +53,17 @@ export async function uninstall(
 	const envPath = join(project, profile.targets.env);
 	const examplePath = join(project, profile.targets.example);
 	const missing = new CliError(
-		`The block "${state.header}" is gone from ${profile.targets.env}. Nothing was changed and the lures were not revoked. Put the block back, or remove the install by hand.`
+		`The block "${state.header}" cannot be located in ${profile.targets.env} (missing, duplicated or without its footer). Nothing was changed and the lures were not revoked. Put the block back, or remove the install by hand.`
 	);
 	if (!existsSync(envPath)) {
 		throw missing;
 	}
 	const original = readFileSync(envPath, 'utf8');
-	const cleaned = removeBlock(original, state.header, state.footer);
-	if (cleaned === null) {
+	if (findBlock(original, state.header, state.footer) === null) {
 		throw missing;
 	}
 
+	const cleaned = removeBlock(original, state.header, state.footer) as string;
 	const names = [
 		...state.lures.flatMap((lure) => Object.values(lure.variables)),
 		...(state.tokenVariable ? [state.tokenVariable] : []),

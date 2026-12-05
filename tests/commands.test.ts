@@ -104,6 +104,19 @@ describe('status', () => {
 		expect(report.presence).toBe('verified');
 	});
 
+	test.each([
+		['footer deleted', `${ENV}${HEADER}\nARCHIVE_URL=x\nLEDGER_KEY=y\n`],
+		['header duplicated', `${ENV}${BLOCK}${HEADER}\n${FOOTER}\n`],
+	])('status says the block cannot be located: %s', async (_label, content) => {
+		seed(true);
+		writeFileSync(join(dir, '.env'), content);
+		const report = await buildStatus(
+			{ environment: 'local' },
+			{ api: { status: async () => REMOTE }, cwd: dir }
+		);
+		expect(report.block).toBe('missing');
+	});
+
 	test('status flags a lure variable deleted from the block', async () => {
 		seed(true);
 		writeFileSync(join(dir, '.env'), `${ENV}${HEADER}\nARCHIVE_URL=x\n${FOOTER}\n`);

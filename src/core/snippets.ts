@@ -4,7 +4,14 @@ import { detectProfile } from '../profiles/index.js';
 import type { Snippet } from '../profiles/types.js';
 import { CliError } from '../utils/errors.js';
 import type { ApiClient, EnvironmentType } from './api-client.js';
-import { appendEmptyKeys, definedNames, pickName, setInBlock, writeAtomic } from './env-file.js';
+import {
+	appendEmptyKeys,
+	definedNames,
+	findBlock,
+	pickName,
+	setInBlock,
+	writeAtomic,
+} from './env-file.js';
 import { getInstall, saveInstall } from './state.js';
 
 export type SnippetsDeps = {
@@ -68,9 +75,9 @@ export async function snippets(
 			throw new CliError(`No ${profile.targets.env} in ${project}. Nothing was changed.`);
 		}
 		original = readFileSync(envPath, 'utf8');
-		if (setInBlock(original, state.header, state.footer, 'PROBE', '') === null) {
+		if (findBlock(original, state.header, state.footer) === null) {
 			throw new CliError(
-				`The block "${state.header}" is gone from ${profile.targets.env}. Nothing was changed and no token was generated.`
+				`The block "${state.header}" cannot be located in ${profile.targets.env} (missing, duplicated or without its footer). Nothing was changed and no token was generated.`
 			);
 		}
 	}
@@ -106,7 +113,9 @@ export async function snippets(
 	if (write && original !== null) {
 		const updated = setInBlock(original, state.header, state.footer, variable, created.token);
 		if (updated === null) {
-			throw new CliError(`The block "${state.header}" is gone from ${profile.targets.env}.`);
+			throw new CliError(
+				`The block "${state.header}" cannot be located in ${profile.targets.env} (missing, duplicated or without its footer).`
+			);
 		}
 		const exampleOriginal = existsSync(examplePath) ? readFileSync(examplePath, 'utf8') : null;
 		writeAtomic(envPath, updated);
