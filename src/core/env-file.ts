@@ -100,6 +100,42 @@ export function removeBlock(content: string, header: string, footer: string): st
 	return content.slice(0, start) + content.slice(end);
 }
 
+/**
+ * Sets `name=value` inside the block delimited by header and footer: replaces the line when the
+ * name is already there, otherwise inserts it just before the footer. Returns null when the block
+ * cannot be located (header not found exactly once, or no footer after it).
+ */
+export function setInBlock(
+	content: string,
+	header: string,
+	footer: string,
+	name: string,
+	value: string
+): string | null {
+	const eol = lineEnding(content);
+	const chunks = content.split(/(?<=\n)/);
+	const text = (chunk: string) => chunk.replace(/\r?\n$/, '');
+	const headerAt = chunks.flatMap((c, i) => (text(c) === header ? [i] : []));
+	if (headerAt.length !== 1) {
+		return null;
+	}
+	const first = headerAt[0] as number;
+	const last = chunks.findIndex((c, i) => i > first && text(c) === footer);
+	if (last === -1) {
+		return null;
+	}
+	for (let i = first + 1; i < last; i++) {
+		const match = ASSIGNMENT.exec(text(chunks[i] as string));
+		if (match?.[1] === name) {
+			const ending = (chunks[i] as string).slice(text(chunks[i] as string).length);
+			chunks[i] = `${name}=${value}${ending}`;
+			return chunks.join('');
+		}
+	}
+	chunks.splice(last, 0, `${name}=${value}${eol}`);
+	return chunks.join('');
+}
+
 export function appendEmptyKeys(content: string, names: string[]): string {
 	const eol = lineEnding(content);
 	const prefix = content === '' || content.endsWith('\n') ? content : content + eol;

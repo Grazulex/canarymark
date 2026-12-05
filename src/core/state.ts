@@ -13,6 +13,8 @@ export type InstallState = {
 	written: boolean;
 	header: string;
 	footer: string;
+	/** Name (never the value) of the app-token variable added by `snippets`, if any. */
+	tokenVariable?: string;
 	lures: { id: string; type: LureKind; variables: Record<string, string> }[];
 };
 

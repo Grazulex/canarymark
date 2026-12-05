@@ -3,6 +3,9 @@ import { Command } from 'commander';
 import { init } from './commands/init.js';
 import { login } from './commands/login.js';
 import { logout } from './commands/logout.js';
+import { snippets } from './commands/snippets.js';
+import { status } from './commands/status.js';
+import { uninstall } from './commands/uninstall.js';
 import { CliError } from './utils/errors.js';
 
 const program = new Command();
@@ -28,6 +31,18 @@ program
 	.option('--print', 'print the block instead of writing .env')
 	.option('--format <format>', 'printed format: dotenv, json or yaml', 'dotenv')
 	.action(init);
+
+for (const [name, description, action] of [
+	['status', 'Show whether the decoys are in place and verified', status],
+	['uninstall', 'Remove the decoys and revoke them', uninstall],
+	['snippets', 'Generate the app token and the code that reports decoy hits', snippets],
+] as const) {
+	program
+		.command(name)
+		.description(description)
+		.option('--env <environment>', 'local, ci, staging or production', 'local')
+		.action(action);
+}
 
 try {
 	await program.parseAsync();
