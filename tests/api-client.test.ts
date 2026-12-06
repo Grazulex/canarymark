@@ -18,6 +18,108 @@ function fakeFetch(status: number, body: unknown, calls: Call[] = []): typeof fe
 	}) as typeof fetch;
 }
 
+function connectError(code: string): TypeError {
+	return new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) });
+}
+
+function scriptedFetch(steps: (Error | Response)[], calls: Call[] = []): typeof fetch {
+	let i = 0;
+	return (async (url: string | URL | Request, init?: RequestInit) => {
+		calls.push({ url: String(url), init: init ?? {} });
+		const step = steps[Math.min(i++, steps.length - 1)] as Error | Response;
+		if (step instanceof Error) {
+			throw step;
+		}
+		return step.clone();
+	}) as typeof fetch;
+}
+
+const json = (status: number, body: unknown) =>
+	new Response(JSON.stringify(body), {
+		status,
+		headers: { 'Content-Type': 'application/json' },
+	});
+
+describe('ApiClient connection retries', () => {
+	const waits: number[] = [];
+	const sleep = async (ms: number) => {
+		waits.push(ms);
+	};
+	beforeEach(() => {
+		waits.length = 0;
+	});
+
+	test('retries a connect timeout twice, then succeeds', async () => {
+		const calls: Call[] = [];
+		const fetchImpl = scriptedFetch(
+			[
+				connectError('UND_ERR_CONNECT_TIMEOUT'),
+				connectError('UND_ERR_CONNECT_TIMEOUT'),
+				json(200, { id: 1, name: 'a' }),
+			],
+			calls
+		);
+		const api = new ApiClient('https://x', 't', fetchImpl, sleep);
+		await expect(api.ensureApp('a')).resolves.toEqual({ id: 1, name: 'a' });
+		expect(calls).toHaveLength(3);
+		expect(waits).toEqual([500, 1000]);
+	});
+
+	test.each(['ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH'])(
+		'retries %s',
+		async (code) => {
+			const calls: Call[] = [];
+			const fetchImpl = scriptedFetch([connectError(code), json(200, { id: 1, name: 'a' })], calls);
+			const api = new ApiClient('https://x', 't', fetchImpl, sleep);
+			await api.ensureApp('a');
+			expect(calls).toHaveLength(2);
+		}
+	);
+
+	test('gives up after three attempts with the usual error', async () => {
+		const calls: Call[] = [];
+		const api = new ApiClient(
+			'https://x',
+			't',
+			scriptedFetch([connectError('UND_ERR_CONNECT_TIMEOUT')], calls),
+			sleep
+		);
+		const error = await api.ensureApp('a').catch((e) => e);
+		expect(error).toBeInstanceOf(CliError);
+		expect(error.message).toBe(
+			'Could not reach the CanaryMark API at https://x. Check your connection.'
+		);
+		expect(calls).toHaveLength(3);
+	});
+
+	test.each(['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET', 'ECONNRESET'])(
+		'never retries a POST that may have been sent (%s)',
+		async (code) => {
+			const calls: Call[] = [];
+			const api = new ApiClient(
+				'https://x',
+				't',
+				scriptedFetch([connectError(code)], calls),
+				sleep
+			);
+			await expect(api.ensureApp('a')).rejects.toBeInstanceOf(CliError);
+			expect(calls).toHaveLength(1);
+		}
+	);
+
+	test('does not retry an HTTP 503', async () => {
+		const calls: Call[] = [];
+		const api = new ApiClient(
+			'https://x',
+			't',
+			scriptedFetch([json(503, { error: { message: 'down' } })], calls),
+			sleep
+		);
+		await expect(api.ensureApp('a')).rejects.toThrow('down');
+		expect(calls).toHaveLength(1);
+	});
+});
+
 describe('ApiClient', () => {
 	test('maps a 402 to a CliError with the API message', async () => {
 		const api = new ApiClient(

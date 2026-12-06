@@ -60,6 +60,29 @@ export interface SensorTestResult {
 	sensors: { dns?: SensorReading | null; http?: SensorReading | null };
 }
 
+const RETRY_DELAYS_MS = [500, 1000];
+
+/**
+ * Errors raised while the TCP connection is being opened: no request byte can
+ * have left, so retrying is safe even for a POST. ECONNRESET is left out on
+ * purpose: it can also hit after the request was sent.
+ */
+const CONNECT_PHASE_CODES = new Set([
+	'UND_ERR_CONNECT_TIMEOUT',
+	'ECONNREFUSED',
+	'EAI_AGAIN',
+	'ENETUNREACH',
+	'EHOSTUNREACH',
+]);
+
+const defaultSleep = (ms: number): Promise<void> =>
+	new Promise((resolve) => setTimeout(resolve, ms));
+
+function isConnectPhaseError(error: unknown): boolean {
+	const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+	return typeof code === 'string' && CONNECT_PHASE_CODES.has(code);
+}
+
 /** `aws` lures are v1: whatever the API returns about them is ignored. */
 const isSupported = (type: string): boolean => type !== 'aws';
 
@@ -69,7 +92,8 @@ export class ApiClient {
 	constructor(
 		baseUrl: string,
 		private readonly token: string,
-		private readonly fetchImpl: typeof fetch = fetch
+		private readonly fetchImpl: typeof fetch = fetch,
+		private readonly sleep: (ms: number) => Promise<void> = defaultSleep
 	) {
 		this.baseUrl = baseUrl.replace(/\/+$/, '');
 	}
@@ -132,17 +156,23 @@ export class ApiClient {
 			headers['Content-Type'] = 'application/json';
 		}
 
-		let response: Response;
-		try {
-			response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-				method,
-				headers,
-				body: body === undefined ? undefined : JSON.stringify(body),
-			});
-		} catch {
-			throw new CliError(
-				`Could not reach the CanaryMark API at ${this.baseUrl}. Check your connection.`
-			);
+		let response: Response | undefined;
+		for (let attempt = 0; response === undefined; attempt++) {
+			try {
+				response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+					method,
+					headers,
+					body: body === undefined ? undefined : JSON.stringify(body),
+				});
+			} catch (error) {
+				const delay = RETRY_DELAYS_MS[attempt];
+				if (delay === undefined || !isConnectPhaseError(error)) {
+					throw new CliError(
+						`Could not reach the CanaryMark API at ${this.baseUrl}. Check your connection.`
+					);
+				}
+				await this.sleep(delay);
+			}
 		}
 
 		if (!response.ok) {
