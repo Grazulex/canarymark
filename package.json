@@ -7,12 +7,7 @@
 	"bin": {
 		"canarymark": "dist/cli.js"
 	},
-	"files": [
-		"dist",
-		"README.md",
-		"LICENSE",
-		"CHANGELOG.md"
-	],
+	"files": ["dist", "README.md", "LICENSE", "CHANGELOG.md"],
 	"scripts": {
 		"dev": "tsx src/cli.ts",
 		"build": "tsc",
@@ -24,13 +19,7 @@
 		"test:run": "vitest run",
 		"prepublishOnly": "npm run check && npm run typecheck && npm run test:run && npm run build"
 	},
-	"keywords": [
-		"canary",
-		"honeytoken",
-		"security",
-		"env",
-		"cli"
-	],
+	"keywords": ["canary", "honeytoken", "security", "env", "cli"],
 	"author": "Grazulex",
 	"license": "MIT",
 	"repository": {
