@@ -26,13 +26,13 @@ API proposes, the first one that is not already in your file.
 Requires Node.js 22.13 or later.
 
 ```sh
-npm install -g @grazulex/canarymark
+npm install -g ./grazulex-canarymark-0.1.0-beta.1.tgz   # beta: the archive you received
 ```
 
 ## Usage
 
 ```sh
-export CANARYMARK_API_URL=https://your-canarymark-api.example
+# the API is https://canarymark.dev; CANARYMARK_API_URL overrides it (local or test server)
 canarymark login            # prompts for your API token (masked)
 canarymark login --token <token>
 canarymark logout

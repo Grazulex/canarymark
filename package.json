@@ -1,13 +1,18 @@
 {
 	"name": "@grazulex/canarymark",
-	"version": "0.0.0",
+	"version": "0.1.0-beta.1",
 	"description": "Place decoy secrets in your .env files and get alerted when someone uses them",
 	"type": "module",
 	"main": "dist/cli.js",
 	"bin": {
 		"canarymark": "dist/cli.js"
 	},
-	"files": ["dist", "README.md", "LICENSE", "CHANGELOG.md"],
+	"files": [
+		"dist",
+		"README.md",
+		"LICENSE",
+		"CHANGELOG.md"
+	],
 	"scripts": {
 		"dev": "tsx src/cli.ts",
 		"build": "tsc",
@@ -19,7 +24,13 @@
 		"test:run": "vitest run",
 		"prepublishOnly": "npm run check && npm run typecheck && npm run test:run && npm run build"
 	},
-	"keywords": ["canary", "honeytoken", "security", "env", "cli"],
+	"keywords": [
+		"canary",
+		"honeytoken",
+		"security",
+		"env",
+		"cli"
+	],
 	"author": "Grazulex",
 	"license": "MIT",
 	"repository": {

@@ -197,12 +197,12 @@ async function errorMessage(response: Response): Promise<string> {
 	return `The CanaryMark API answered with an unexpected error (HTTP ${response.status}).`;
 }
 
+/** The hosted CanaryMark API. CANARYMARK_API_URL overrides it (a local or test server). */
+export const DEFAULT_API_URL = 'https://canarymark.dev';
+
 export function apiUrlFromEnv(): string {
-	const url = process.env.CANARYMARK_API_URL;
-	if (!url) {
-		throw new CliError('CANARYMARK_API_URL is not set. Set it to the URL of your CanaryMark API.');
-	}
-	return url;
+	const url = process.env.CANARYMARK_API_URL?.trim();
+	return url ? url : DEFAULT_API_URL;
 }
 
 export function apiFromEnv(): ApiClient {

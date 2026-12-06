@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { ApiClient, apiFromEnv } from '../src/core/api-client.js';
+import { ApiClient, DEFAULT_API_URL, apiFromEnv, apiUrlFromEnv } from '../src/core/api-client.js';
 import { writeToken } from '../src/core/credentials.js';
 import { CliError } from '../src/utils/errors.js';
 
@@ -265,12 +265,17 @@ describe('apiFromEnv', () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test('fails clearly when CANARYMARK_API_URL is missing', () => {
+	test('uses the hosted API when CANARYMARK_API_URL is missing or blank', () => {
 		// biome-ignore lint/performance/noDelete: assigning undefined would store the string "undefined"
 		delete process.env.CANARYMARK_API_URL;
-		writeToken('t');
-		expect(() => apiFromEnv()).toThrow(CliError);
-		expect(() => apiFromEnv()).toThrow('CANARYMARK_API_URL');
+		expect(apiUrlFromEnv()).toBe('https://canarymark.dev');
+		process.env.CANARYMARK_API_URL = '  ';
+		expect(apiUrlFromEnv()).toBe(DEFAULT_API_URL);
+	});
+
+	test('lets CANARYMARK_API_URL override the hosted API', () => {
+		process.env.CANARYMARK_API_URL = 'http://127.0.0.1:8000';
+		expect(apiUrlFromEnv()).toBe('http://127.0.0.1:8000');
 	});
 
 	test('fails clearly when there is no token', () => {
