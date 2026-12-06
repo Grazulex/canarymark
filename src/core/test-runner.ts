@@ -4,7 +4,12 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { detectProfile } from '../profiles/index.js';
 import { CliError } from '../utils/errors.js';
-import type { ApiClient, EnvironmentType } from './api-client.js';
+import {
+	type ApiClient,
+	type EnvironmentType,
+	RETRY_DELAYS_MS,
+	isConnectPhaseError,
+} from './api-client.js';
 import { readLureValues } from './env-file.js';
 import { type LureKind, fingerprint, getInstall } from './state.js';
 
@@ -84,7 +89,11 @@ function urlEndsWithId(url: string, id: string): boolean {
 
 function describeFailure(label: string, error: unknown): string {
 	// Only the error code: the message of a network error contains the host, i.e. a lure value.
-	const code = (error as NodeJS.ErrnoException | undefined)?.code;
+	const err = error as { code?: unknown; cause?: { code?: unknown } } | undefined;
+	const code = err?.code ?? err?.cause?.code;
+	if (isConnectPhaseError(error)) {
+		return `${label} call failed (${typeof code === 'string' ? code : 'error'}) before reaching the sensor; it was not counted as triggered.`;
+	}
 	return `${label} call failed (${typeof code === 'string' ? code : 'error'}); the sensor may still have seen it.`;
 }
 
@@ -158,7 +167,7 @@ export async function runTest(opts: TestOptions, deps: TestRunnerDeps): Promise<
 
 	// Every installed sensor is expected; only those of usable decoys are triggered and awaited.
 	const expected = expectedSensors(state.lures.map((l) => l.type));
-	const triggered = expectedSensors(usable.map((l) => l.type));
+	let triggered = expectedSensors(usable.map((l) => l.type));
 	if (expected.length === 0) {
 		throw new CliError('This install has no lure that a test can trigger.');
 	}
@@ -178,15 +187,31 @@ export async function runTest(opts: TestOptions, deps: TestRunnerDeps): Promise<
 	const httpUrl = lureValue(httpLure, 'url');
 	const httpKey = lureValue(httpLure, 'key');
 	if (httpUrl !== undefined && httpKey !== undefined) {
-		try {
-			await (deps.fetch ?? fetch)(httpUrl, {
-				method: 'GET',
-				headers: { Authorization: `Bearer ${httpKey}` },
-				redirect: 'manual',
-				signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
-			});
-		} catch (error) {
-			warnings.push(describeFailure('HTTP', error));
+		const pause = deps.sleep ?? realSleep;
+		for (let attempt = 0; ; attempt++) {
+			try {
+				await (deps.fetch ?? fetch)(httpUrl, {
+					method: 'GET',
+					headers: { Authorization: `Bearer ${httpKey}` },
+					redirect: 'manual',
+					signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+				});
+				break;
+			} catch (error) {
+				// Only a connection that never opened is retried: any other failure may have
+				// reached the sensor, and each hit is an event.
+				const delay = RETRY_DELAYS_MS[attempt];
+				if (isConnectPhaseError(error) && delay !== undefined) {
+					await pause(delay);
+					continue;
+				}
+				warnings.push(describeFailure('HTTP', error));
+				if (isConnectPhaseError(error)) {
+					// Nothing was sent: no report can ever come, so do not wait for one.
+					triggered = triggered.filter((s) => s !== 'http');
+				}
+				break;
+			}
 		}
 	}
 

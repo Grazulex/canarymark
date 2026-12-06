@@ -205,6 +205,60 @@ describe('runTest', () => {
 		expect(report.warnings.length).toBe(1);
 	});
 
+	describe('http trigger retries', () => {
+		const connectTimeout = () =>
+			Object.assign(new TypeError('fetch failed'), {
+				cause: Object.assign(new Error('x'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+			});
+
+		test('retries connect timeouts, then waits for and reports http', async () => {
+			let n = 0;
+			const fetchMock = vi.fn(async () => {
+				if (n++ < 2) {
+					throw connectTimeout();
+				}
+				return new Response('no', { status: 401 });
+			});
+			const { deps } = setup({ fetch: fetchMock as unknown as typeof fetch }, [
+				{ dns: reading(), http: null },
+				{ dns: reading(), http: reading() },
+			]);
+			const report = await runTest({ wait: true }, deps);
+			expect(fetchMock).toHaveBeenCalledTimes(3);
+			expect(deps.sleep).toHaveBeenCalledWith(500);
+			expect(deps.sleep).toHaveBeenCalledWith(1000);
+			expect(report.ok).toBe(true);
+			expect(report.sensors.http).toEqual({ delaySeconds: 3 });
+		});
+
+		test('stops waiting for http once it never connected', async () => {
+			const fetchMock = vi.fn(async () => {
+				throw connectTimeout();
+			});
+			const { deps } = setup({ fetch: fetchMock as unknown as typeof fetch }, [
+				{ dns: reading(), http: null },
+			]);
+			const report = await runTest({ wait: true }, deps);
+			expect(fetchMock).toHaveBeenCalledTimes(3);
+			expect(deps.api.getTest).toHaveBeenCalledTimes(1);
+			expect(report.ok).toBe(false);
+			expect(report.sensors.dns).toEqual({ delaySeconds: 3 });
+			expect(report.sensors.http).toBeNull();
+			expect(report.warnings.join('\n')).toContain('UND_ERR_CONNECT_TIMEOUT');
+		});
+
+		test('never retries an error that may have reached the sensor', async () => {
+			const fetchMock = vi.fn(async () => {
+				throw Object.assign(new TypeError('fetch failed'), {
+					cause: Object.assign(new Error('x'), { code: 'UND_ERR_HEADERS_TIMEOUT' }),
+				});
+			});
+			const { deps } = setup({ fetch: fetchMock as unknown as typeof fetch });
+			await runTest({ wait: true }, deps);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		});
+	});
+
 	test('refuses values that are not the installed decoys, before any call', async () => {
 		const { deps, calls } = setup();
 		const prod = join(dir, 'prod.env');

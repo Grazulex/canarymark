@@ -60,7 +60,7 @@ export interface SensorTestResult {
 	sensors: { dns?: SensorReading | null; http?: SensorReading | null };
 }
 
-const RETRY_DELAYS_MS = [500, 1000];
+export const RETRY_DELAYS_MS = [500, 1000];
 
 /**
  * Errors raised while the TCP connection is being opened: no request byte can
@@ -78,7 +78,7 @@ const CONNECT_PHASE_CODES = new Set([
 const defaultSleep = (ms: number): Promise<void> =>
 	new Promise((resolve) => setTimeout(resolve, ms));
 
-function isConnectPhaseError(error: unknown): boolean {
+export function isConnectPhaseError(error: unknown): boolean {
 	const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
 	return typeof code === 'string' && CONNECT_PHASE_CODES.has(code);
 }
